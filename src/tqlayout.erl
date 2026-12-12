@@ -1,27 +1,51 @@
 -module(tqlayout).
 
 %% API
--export([layout/1]).
+-export([layout/1, layout/2]).
 
 %%==============================================================================================
 %% API
 %%==============================================================================================
 
 -spec layout(erlfmt_parse:abstract_form()) -> tqpp:document().
-layout({function, Meta, Clauses}) ->
-  add_comments(true, Meta, tqpp:cat(layout_fun_clauses(Clauses), tqpp:t(".")));
-layout({attribute, Meta, Name, no_parens}) ->
+layout(Form) -> layout(Form, truqu).
+
+-spec layout(erlfmt_parse:abstract_form(), tqformat_cli:style()) -> tqpp:document().
+layout(Form, Style) ->
+  put(tqformat_style, Style),
+  try do_layout(Form) after erase(tqformat_style) end.
+
+style() ->
+  case get(tqformat_style) of
+    kazoo -> kazoo;
+    _ -> truqu
+  end.
+
+indent_size() ->
+  case style() of
+    kazoo -> 4;
+    truqu -> 2
+  end.
+
+do_layout({function, Meta, Clauses}) ->
+  ClausesDoc =
+    case style() of
+      kazoo -> layout_fun_clauses(Clauses);
+      truqu -> layout_clauses(Clauses)
+    end,
+  add_comments(true, Meta, tqpp:cat(ClausesDoc, tqpp:t(".")));
+do_layout({attribute, Meta, Name, no_parens}) ->
   add_comments(true, Meta, tqpp:cat([tqpp:t("-"), layout_expr(Name), tqpp:t(".")]));
-layout({attribute, Meta, Name, []}) ->
+do_layout({attribute, Meta, Name, []}) ->
   add_comments(true, Meta, tqpp:cat([tqpp:t("-"), layout_expr(Name), tqpp:t(".")]));
-layout({attribute, Meta, {atom, _, RawName} = Name, [Value]}) when
+do_layout({attribute, Meta, {atom, _, RawName} = Name, [Value]}) when
     RawName =:= opaque;
     RawName =:= type ->
   FName = layout_expr(Name),
   FValue = layout_expr(Value),
   Doc = tqpp:cat([tqpp:t("-"), FName, tqpp:t(" "), FValue, tqpp:t(".")]),
   add_comments(true, Meta, Doc);
-layout({attribute, Meta, {atom, _, RawName}, [Value]}) when
+do_layout({attribute, Meta, {atom, _, RawName}, [Value]}) when
     RawName =:= spec;
     RawName =:= callback ->
   AttrNameS = atom_to_list(RawName),
@@ -29,10 +53,10 @@ layout({attribute, Meta, {atom, _, RawName}, [Value]}) when
   {spec, _, FName, Clauses} = Value,
   Doc = layout_spec(string:length(AttrNameS) + 2, AttrName, FName, Clauses),
   add_comments(true, Meta, Doc);
-layout({attribute, Meta, Name, Values}) ->
+do_layout({attribute, Meta, Name, Values}) ->
   Doc = tqpp:cat([tqpp:t("-"), layout_expr(Name), call(Values), tqpp:t(".")]),
   add_comments(true, Meta, Doc);
-layout(Expr) ->
+do_layout(Expr) ->
   Meta = element(2, Expr),
   Doc = do_layout_expr(Expr),
   case maps:get(dot, Meta, false) of
@@ -213,7 +237,7 @@ layout_receive_expr(Keyword, AfterE, AfterB) ->
 layout_field(Op, Key, Value) ->
   KeyD = tqpp:hsep([layout_expr(Key), tqpp:t(Op)]),
   ValueD = layout_expr(Value),
-  tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {4, ValueD}]), tqpp:hsep([KeyD, ValueD])).
+  tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {indent_size(), ValueD}]), tqpp:hsep([KeyD, ValueD])).
 
 layout_fun_expr({function, _, Name, Arity}) ->
   tqpp:cat([tqpp:t("fun "), layout_expr(Name), tqpp:t("/"), layout_expr(Arity)]);
@@ -284,7 +308,13 @@ container_o([X], L, R, I) ->
   {ForceVert, X0} = layout_first_container_expr(X),
   case ForceVert of
     true -> tqpp:vcat(tqpp:cat(L, X0), tqpp:indent(I, R));
-    false -> tqpp:grouping(tqpp:empty(), [{0, tqpp:cat(L, X0)}, {I, R}])
+    false ->
+      First =
+        case style() of
+          kazoo -> {0, tqpp:cat(L, X0)};
+          truqu -> {fa, tqpp:cat(L, X0), tqpp:hsep([L, X0])}
+        end,
+      tqpp:grouping(tqpp:empty(), [First, {I, R}])
   end;
 container_o([X | Xs], L, R, I) ->
   {ForceVert0, X0} = layout_first_container_expr(X),
@@ -292,27 +322,45 @@ container_o([X | Xs], L, R, I) ->
   case ForceVert0 orelse lists:any(element(1, _), Items) of
     true ->
       TheItems = lists:map(fun ({_, {fa, _, E}}) -> E; ({_, {_, E}}) -> E end, Items),
-      tqpp:vcat([tqpp:cat(L, X0)] ++ TheItems ++ [tqpp:indent(I, R)]);
+      Head =
+        case style() of
+          kazoo -> tqpp:cat(L, X0);
+          truqu -> tqpp:hsep([L, X0])
+        end,
+      tqpp:vcat([Head] ++ TheItems ++ [tqpp:indent(I, R)]);
     false ->
       TheItems = lists:map(fun ({_, E}) -> E end, Items),
-      tqpp:grouping( tqpp:empty()
-                   , [{0, tqpp:cat(L, X0)} | TheItems] ++ [{I, R}]
-                   )
+      First =
+        case style() of
+          kazoo -> {0, tqpp:cat(L, X0)};
+          truqu -> {fa, tqpp:cat(L, X0), tqpp:hsep([L, X0])}
+        end,
+      tqpp:grouping(tqpp:empty(), [First | TheItems] ++ [{I, R}])
   end.
 
 layout_first_container_expr({comment, _, _} = E) -> {true, layout_comment(E)};
 layout_first_container_expr(E) -> {has_comments(E), layout_expr(E)}.
 
 layout_other_container_expr({comment, _, _} = E) ->
-  {true, {0, tqpp:cat(tqpp:t(" "), layout_comment(E))}};
+  Pad =
+    case style() of
+      kazoo -> " ";
+      truqu -> "  "
+    end,
+  {true, {0, tqpp:cat(tqpp:t(Pad), layout_comment(E))}};
 layout_other_container_expr(E) ->
   Doc = layout_expr(E),
-  {has_comments(E), {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(","), Doc)}}.
+  Item =
+    case style() of
+      kazoo -> {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(","), Doc)};
+      truqu -> {0, tqpp:cat(tqpp:t(", "), Doc)}
+    end,
+  {has_comments(E), Item}.
 
 surround_block(Prefix, Entries, Suffix) ->
-  tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {4, Entries}, {0, Suffix}]).
+  tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {indent_size(), Entries}, {0, Suffix}]).
 
-before_block(Prefix, Entries) -> tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {4, Entries}]).
+before_block(Prefix, Entries) -> tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {indent_size(), Entries}]).
 
 layout_unary_op(Op, Expr) when
     Op =:= 'not';
@@ -335,7 +383,7 @@ layout_binary_op(Op, Left, Right) ->
   LeftD = layout_expr(Left),
   RightD = layout_expr(Right),
   Tail = tqpp:hsep([OpD, RightD]),
-  tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {4, Tail}]).
+  tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}]).
 
 layout_op_top(Op, Left, Right) -> layout_field(Op, Left, Right).
 
@@ -393,13 +441,13 @@ layout_clause(Head, empty, Body) ->
   HeadD = layout_expr(Head),
   BodyD = layout_block(Body),
   Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
-  tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {4, BodyD}]);
+  tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {indent_size(), BodyD}]);
 layout_clause(Head, Guards, Body) ->
   HeadD = tqpp:hsep([layout_expr(Head), tqpp:t("when")]),
   GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
   BodyD = layout_block(Body),
   GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}]),
-  tqpp:grouping(tqpp:t(" "), [{0, GHead}, {4, BodyD}]).
+  tqpp:grouping(tqpp:t(" "), [{0, GHead}, {indent_size(), BodyD}]).
 
 layout_spec(_, AttrN, FName, [Clause]) ->
   tqpp:cat(layout_spec_clause(tqpp:cat(AttrN, layout_expr(FName)), Clause), tqpp:t("."));

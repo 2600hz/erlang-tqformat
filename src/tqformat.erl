@@ -3,8 +3,8 @@
 -type error_info() :: {file:name_all(), erl_anno:location(), module(), Reason :: any()}.
 
 %% API
--export([main/1, init/1, format_file/2, format_string/1]).
--export([format/2]).
+-export([main/1, init/1, format_file/2, format_string/1, format_string/2]).
+-export([format/2, format/3]).
 
 %%==============================================================================================
 %% API
@@ -25,10 +25,12 @@ format_file(Filename, OutFilename) when is_list(OutFilename) ->
                 , verbose => false
                 , files => []
                 , parallel => false
+                , style => truqu
                 }
              );
-format_file(Filename, #{width := Width, mode := Mode}) ->
-  case format(Filename, Width) of
+format_file(Filename, #{width := Width, mode := Mode} = Opts) ->
+  Style = maps:get(style, Opts, truqu),
+  case format(Filename, Width, Style) of
     {ok, Res, Warnings} ->
       case handle_result(Res, Filename, Mode) of
         ok -> {ok, Warnings};
@@ -38,10 +40,14 @@ format_file(Filename, #{width := Width, mode := Mode}) ->
   end.
 
 -spec format_string(string()) -> {ok, string(), [error_info()]} | {error, error_info()}.
-format_string(String) ->
+format_string(String) -> format_string(String, truqu).
+
+-spec format_string(string(), tqformat_cli:style()) ->
+                     {ok, string(), [error_info()]} | {error, error_info()}.
+format_string(String, Style) ->
   case read_string_nodes(String) of
     {ok, Forms, Warnings} ->
-      Result = fold_docs(Forms, 96),
+      Result = fold_docs(Forms, 96, Style),
       {ok, unicode:characters_to_list(Result), Warnings};
     {error, _} = Err -> Err
   end.
@@ -52,10 +58,14 @@ format_string(String) ->
 
 -spec format(file:name_all(), pos_integer()) ->
               {ok, binary(), [error_info()]} | {error, error_info()}.
-format(Filename, Width) ->
+format(Filename, Width) -> format(Filename, Width, truqu).
+
+-spec format(file:name_all(), pos_integer(), tqformat_cli:style()) ->
+              {ok, binary(), [error_info()]} | {error, error_info()}.
+format(Filename, Width, Style) ->
   case read_nodes(Filename) of
     {ok, Forms, Warnings} ->
-      Result = fold_docs(Forms, Width),
+      Result = fold_docs(Forms, Width, Style),
       {ok, unicode:characters_to_binary(Result), Warnings};
     {error, _} = Err -> Err
   end.
@@ -70,15 +80,16 @@ handle_result(Expected, Filename, verify) ->
     false -> {error, {not_same, Filename}}
   end.
 
-fold_docs([], _) -> "";
-fold_docs([F], Width) -> format_node(F, Width);
-fold_docs([X, Y | Rest], Width) ->
+fold_docs([], _, _) -> "";
+fold_docs([F], Width, Style) -> format_node(F, Width, Style);
+fold_docs([X, Y | Rest], Width, Style) ->
   case
     {characterize(X), characterize(Y), erlfmt_scan:get_anno(pre_comments, element(2, Y), [])}
   of
-    {spec, other, _} -> [format_node(X, Width), fold_docs([Y | Rest], Width)];
-    {T, T, []} when T =/= other -> [format_node(X, Width), fold_docs([Y | Rest], Width)];
-    {_, _, _} -> [format_node(X, Width), $\n, fold_docs([Y | Rest], Width)]
+    {spec, other, _} -> [format_node(X, Width, Style), fold_docs([Y | Rest], Width, Style)];
+    {T, T, []} when T =/= other ->
+      [format_node(X, Width, Style), fold_docs([Y | Rest], Width, Style)];
+    {_, _, _} -> [format_node(X, Width, Style), $\n, fold_docs([Y | Rest], Width, Style)]
   end.
 
 -spec read_nodes(file:name_all()) -> {ok, AbsForms, Warnings} | {error, Error} when
@@ -98,9 +109,9 @@ read_string_nodes(Data) ->
   catch {error, Error} -> {error, Error}
   end.
 
--spec format_node(erlfmt_parse:abstract_form(), pos_integer()) -> string().
-format_node({raw_string, _Anno, String}, _) -> [String, $\n];
-format_node(Node, Width) -> tqpp:print(Width, tqlayout:layout(Node)).
+-spec format_node(erlfmt_parse:abstract_form(), pos_integer(), tqformat_cli:style()) -> string().
+format_node({raw_string, _Anno, String}, _, _) -> [String, $\n];
+format_node(Node, Width, Style) -> tqpp:print(Width, tqlayout:layout(Node, Style)).
 
 -spec characterize(erlfmt_parse:abstract_form()) -> atom().
 characterize({attribute, _, {atom, _, RawName}, _}) -> RawName;

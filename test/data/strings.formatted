@@ -14,16 +14,11 @@ all() ->
 superlong() ->
   "This is a super super super super super super super super super super super super super super super super super super super super super super super super super super super super super long string!".
 
-heredoc() ->
-  { ok
-  , ""
-    "
+heredoc() -> {ok, """
 This is
 a multiline
 heredoc
-"
-    ""
-  }.
+"""}.
 
 repeat() -> ["hello", "there", "hello", "there", "hello", "there" | repeat_more()].
 

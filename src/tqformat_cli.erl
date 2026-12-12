@@ -3,14 +3,17 @@
 %% API
 -export([main/1, default_opts/0, do/1, opts/0]).
 
+-type style() :: truqu | kazoo.
+
 -type opts() :: #{ width := pos_integer()
                  , mode := overwrite | verify | {write, file:name_all()}
                  , verbose := boolean()
                  , files := [stdin | file:name_all()]
                  , parallel := boolean()
+                 , style := style()
                  }.
 
--export_type([opts/0]).
+-export_type([opts/0, style/0]).
 
 %%==============================================================================================
 %% API
@@ -34,6 +37,7 @@ do(Args) -> exec(parse_opts(Args)).
 -spec opts() -> [tuple()].
 opts() ->
   [ {width, $w, "width", {integer, 96}, "width of paper"}
+  , {style, undefined, "style", {string, "truqu"}, "formatting style (truqu | kazoo)"}
   , {verify, undefined, "verify", undefined, "verify only (no write)"}
   , {verbose, undefined, "verbose", undefined, "verbose"}
   , {sequential, $s, "sequential", undefined, "format files sequentially"}
@@ -69,6 +73,9 @@ parse_opts(Opts) -> parse_opts(Opts, [], default_opts()).
 parse_opts([{files, Files} | Rest], Acc, Opts) ->
   parse_opts(Rest, expand_files(Files, Acc), Opts);
 parse_opts([{width, W} | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{width => W});
+parse_opts([{style, "truqu"} | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{style => truqu});
+parse_opts([{style, "kazoo"} | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{style => kazoo});
+parse_opts([{style, Other} | _], _, _) -> error_out("Unknown style: " ++ Other, 4);
 parse_opts([verify | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{mode => verify});
 parse_opts([verbose | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{verbose => true});
 parse_opts([sequential | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{parallel => false});
@@ -80,7 +87,7 @@ parse_opts([], Acc, Opts) -> Opts#{files => Acc}.
 
 -spec default_opts() -> opts().
 default_opts() ->
-  #{width => 96, mode => overwrite, verbose => false, files => [], parallel => true}.
+  #{width => 96, mode => overwrite, verbose => false, files => [], parallel => true, style => truqu}.
 
 -spec expand_files([string(), ...], Files) -> Files | no_return() when
     Files :: [stdin | file:name_all()].
