@@ -100,7 +100,7 @@ do_layout_expr({op, _Meta, Op, Expr}) -> layout_unary_op(Op, Expr);
 do_layout_expr({op, _Meta, Op, Left, Right}) -> layout_binary_op(Op, Left, Right);
 do_layout_expr({'case', _, Expr, Clauses}) ->
   Prefix = surround_block(tqpp:t("case"), layout_expr(Expr), tqpp:t("of")),
-  surround_block(Prefix, layout_clauses(Clauses), tqpp:t("end"));
+  vsurround_block(Prefix, layout_clauses(Clauses), tqpp:t("end"));
 do_layout_expr({cons, _, Head, Tail}) ->
   HeadD = layout_expr(Head),
   TailD = tqpp:hsep([tqpp:t("|"), layout_expr(Tail)]),
@@ -269,24 +269,27 @@ layout_try_expr(Exprs, OfClauses, CatchClauses, AfterE) ->
   Catch = layout_catch(CatchClauses),
   After = layout_after(AfterE),
   Clauses = Catch ++ After,
-  tqpp:sep([Head | Clauses] ++ [tqpp:t("end")]).
+  case style() of
+    kazoo -> tqpp:vcat([Head | Clauses] ++ [tqpp:t("end")]);
+    truqu -> tqpp:sep([Head | Clauses] ++ [tqpp:t("end")])
+  end.
 
 layout_try(Exprs, none) -> before_block(tqpp:t("try"), layout_block(Exprs));
 layout_try(Exprs, empty) -> before_block(tqpp:t("try"), layout_block(Exprs));
 layout_try(Exprs, []) -> before_block(tqpp:t("try"), layout_block(Exprs));
 layout_try(Exprs, OfClauses) ->
   Body = layout_block(Exprs),
-  before_block(surround_block(tqpp:t("try"), Body, tqpp:t("of")), layout_clauses(OfClauses)).
+  vbefore_block(surround_block(tqpp:t("try"), Body, tqpp:t("of")), layout_clauses(OfClauses)).
 
 layout_catch(none) -> [];
 layout_catch(empty) -> [];
 layout_catch([]) -> [];
-layout_catch(Clauses) -> [before_block(tqpp:t("catch"), layout_clauses(Clauses))].
+layout_catch(Clauses) -> [vbefore_block(tqpp:t("catch"), layout_clauses(Clauses))].
 
 layout_after(none) -> [];
 layout_after(empty) -> [];
 layout_after([]) -> [];
-layout_after(Exprs) -> [before_block(tqpp:t("after"), layout_block(Exprs))].
+layout_after(Exprs) -> [vbefore_block(tqpp:t("after"), layout_block(Exprs))].
 
 -spec call([any()]) -> tqpp:document().
 call(Args) -> container(Args, tqpp:t("("), tqpp:t(")")).
@@ -366,6 +369,18 @@ surround_block(Prefix, Entries, Suffix) ->
   tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {indent_size(), Entries}, {0, Suffix}]).
 
 before_block(Prefix, Entries) -> tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {indent_size(), Entries}]).
+
+vsurround_block(Prefix, Entries, Suffix) ->
+  case style() of
+    kazoo -> tqpp:vcat([Prefix, tqpp:indent(indent_size(), Entries), Suffix]);
+    truqu -> surround_block(Prefix, Entries, Suffix)
+  end.
+
+vbefore_block(Prefix, Entries) ->
+  case style() of
+    kazoo -> tqpp:vcat([Prefix, tqpp:indent(indent_size(), Entries)]);
+    truqu -> before_block(Prefix, Entries)
+  end.
 
 layout_unary_op(Op, Expr) when
     Op =:= 'not';
