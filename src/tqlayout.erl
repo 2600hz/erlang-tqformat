@@ -94,7 +94,11 @@ do_layout_expr({remote, _, Left, Right}) ->
 do_layout_expr({concat, _, Values}) -> layout_concat(Values);
 do_layout_expr({clause, _, Head, Guards, Body}) -> layout_clause(Head, Guards, Body);
 do_layout_expr({call, _, Name, Args}) -> tqpp:cat(layout_expr(Name), call(Args));
-do_layout_expr({list, _, Values}) -> container(Values, tqpp:t("["), tqpp:t("]"));
+do_layout_expr({list, Meta, Values}) ->
+  case style() =:= kazoo andalso is_multiline(Meta) andalso not lists:any(fun has_comments/1, Values) of
+    true -> container_vertical(Values, tqpp:t("["), tqpp:t("]"));
+    false -> container(Values, tqpp:t("["), tqpp:t("]"))
+  end;
 do_layout_expr({tuple, _, Values}) -> container(Values, tqpp:t("{"), tqpp:t("}"));
 do_layout_expr({op, _Meta, Op, Expr}) -> layout_unary_op(Op, Expr);
 do_layout_expr({op, _Meta, Op, Left, Right}) -> layout_binary_op(Op, Left, Right);
@@ -220,9 +224,14 @@ layout_comprehension(Exprs, Quals, Before, After) ->
     end,
   ExprsD = comprehension_items(Quals),
   Vert =
-    tqpp:alt( tqpp:vcat(tqpp:cat([Before, tqpp:t(" "), ExprD, tqpp:t(" "), ExprsD]), After)
-            , tqpp:vcat([tqpp:cat([Before, tqpp:t(" "), ExprD]), tqpp:indent(2, ExprsD), After])
-            ),
+    case style() of
+      kazoo ->
+        tqpp:vcat([tqpp:cat(Before, ExprD), tqpp:indent(1, ExprsD), After]);
+      truqu ->
+        tqpp:alt( tqpp:vcat(tqpp:cat([Before, tqpp:t(" "), ExprD, tqpp:t(" "), ExprsD]), After)
+                , tqpp:vcat([tqpp:cat([Before, tqpp:t(" "), ExprD]), tqpp:indent(2, ExprsD), After])
+                )
+    end,
   tqpp:flat_alt(tqpp:cat([Before, ExprD, tqpp:t(" "), ExprsD, After]), Vert).
 
 comprehension_items([X | Xs]) ->
@@ -254,9 +263,22 @@ layout_fun_expr({function, _, Mod, Name, Arity}) ->
            , tqpp:t("/")
            , layout_expr(Arity)
            ]);
+layout_fun_expr({clauses, _, [_]} = Clauses) ->
+  ClausesD = layout_clauses(Clauses),
+  FunD =
+    case style() of
+      kazoo -> tqpp:cat(tqpp:t("fun"), ClausesD);
+      truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
+    end,
+  tqpp:sep([FunD, tqpp:t("end")]);
 layout_fun_expr({clauses, _, Clauses}) ->
   ClausesD = layout_clauses(Clauses),
-  tqpp:sep([tqpp:hsep([tqpp:t("fun"), ClausesD]), tqpp:t("end")]);
+  FunD =
+    case style() of
+      kazoo -> tqpp:vcat(tqpp:t("fun"), tqpp:indent(indent_size(), ClausesD));
+      truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
+    end,
+  tqpp:sep([FunD, tqpp:t("end")]);
 layout_fun_expr(type) -> tqpp:t("fun ()");
 layout_fun_expr({type, _, Args, Result}) ->
   ArgsD = layout_expr(Args),
@@ -310,6 +332,16 @@ has_comments(E) when is_tuple(E), tuple_size(E) >= 2 ->
 has_comments(_) -> false.
 
 container_o(Xs, L, R) -> container_o(Xs, L, R, 0).
+
+%% Kazoo style: a container that was written across several lines stays vertical,
+%% with comma-first items. Items are never collapsed onto one line.
+container_vertical([], L, R) -> tqpp:cat(L, R);
+container_vertical([X | Xs], L, R) ->
+  Items = [tqpp:cat(tqpp:t(","), layout_expr(E)) || E <- Xs],
+  tqpp:vcat([tqpp:cat(L, layout_expr(X))] ++ Items ++ [R]).
+
+is_multiline(Meta) ->
+  erlfmt_scan:get_inner_line(Meta) =/= erlfmt_scan:get_end_line(Meta).
 
 container_o([], L, R, _) -> tqpp:cat(L, R);
 container_o([X], L, R, I) ->
@@ -501,9 +533,12 @@ layout_spec_clause(Prelude, {spec_clause, _, Head, Body, empty}) ->
   FHeadD = tqpp:cat(layout_expr(Head), tqpp:t(" ->")),
   HeadD = tqpp:cat(Prelude, FHeadD),
   BodyD = layout_expr(Body),
-  tqpp:alt( tqpp:hsep([HeadD, BodyD])
-          , tqpp:cat(Prelude, tqpp:vcat(FHeadD, tqpp:indent(2, BodyD)))
-          );
+  Broken =
+    case style() of
+      kazoo -> tqpp:vcat(HeadD, tqpp:indent(10, BodyD));
+      truqu -> tqpp:cat(Prelude, tqpp:vcat(FHeadD, tqpp:indent(2, BodyD)))
+    end,
+  tqpp:alt(tqpp:hsep([HeadD, BodyD]), Broken);
 layout_spec_clause(Prelude, {spec_clause, _, Head, Body, Guards}) ->
   HeadD = tqpp:cat([Prelude, layout_expr(Head), tqpp:t(" ->")]),
   BodyD = layout_expr(Body),
@@ -519,8 +554,51 @@ layout_spec_clause(Prelude, {spec_clause, _, Head, Body, Guards}) ->
                ).
 
 layout_block({body, Meta, Exprs}) ->
-  add_comments(false, Meta, layout_vertical_with_sep(Exprs, tqpp:t(",")));
-layout_block(Exprs) -> layout_vertical_with_sep(Exprs, tqpp:t(",")).
+  add_comments(false, Meta, layout_block_items(Exprs, tqpp:t(",")));
+layout_block(Exprs) -> layout_block_items(Exprs, tqpp:t(",")).
+
+%% Kazoo style: inside a body, own-line comments use %% and end-of-line
+%% comments stay on the line of their expression, after the separator.
+layout_block_items(Exprs, Sep) ->
+  case {style(), Exprs} of
+    {truqu, _} -> layout_vertical_with_sep(Exprs, Sep);
+    {kazoo, []} -> tqpp:empty();
+    {kazoo, _} ->
+      Last = [false || _ <- lists:droplast(Exprs)] ++ [true],
+      Items = lists:zipwith(fun block_item/2, Exprs, Last),
+      tqpp:vcat(lists:zipwith(fun ({Doc, Trail}, IsLast) -> join_trail(Doc, Trail, IsLast, Sep) end, Items, Last))
+  end.
+
+block_item({comment, _, _} = C, _IsLast) -> {layout_comment(own_comment(C)), []};
+%% The last item is followed by ';' or '.' from the enclosing form, so a trailing
+%% comment there would swallow the punctuation. Move it above the expression instead.
+block_item(E, true) ->
+  Meta = element(2, E),
+  All = erlfmt_scan:get_anno(pre_comments, Meta, []) ++ erlfmt_scan:get_anno(post_comments, Meta, []),
+  Meta1 = maps:put(post_comments, [], maps:put(pre_comments, lists:map(fun own_comment/1, All), Meta)),
+  {layout_expr(setelement(2, E, Meta1)), []};
+block_item(E, false) ->
+  Meta = element(2, E),
+  Start = erlfmt_scan:get_inner_line(Meta),
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+  {Trailing, Own} = lists:partition(fun ({_, #{end_location := {CLine, _}}, _}) -> CLine =:= Start end, Pre),
+  Meta1 = maps:put(post_comments, [], maps:put(pre_comments, lists:map(fun own_comment/1, Own), Meta)),
+  Doc = layout_expr(setelement(2, E, Meta1)),
+  case Trailing ++ Post of
+    [] -> {Doc, []};
+    Trail -> {Doc, [tqpp:vcat(lists:map(fun layout_comment/1, Trail))]}
+  end.
+
+join_trail(Doc, [], true, _Sep) -> Doc;
+join_trail(Doc, [], false, Sep) -> tqpp:cat(Doc, Sep);
+join_trail(Doc, [Trail], false, Sep) -> tqpp:hsep([tqpp:cat(Doc, Sep), Trail]).
+
+own_comment({comment, Meta, Lines}) -> {comment, Meta, lists:map(fun double_percent/1, Lines)}.
+
+double_percent([$%, $% | _] = Line) -> Line;
+double_percent([$% | _] = Line) -> [$% | Line];
+double_percent(Line) -> Line.
 
 vertical_with_sep(Docs, Sep) ->
   tqpp:concat_with(fun (X, Y) -> tqpp:vcat([tqpp:cat(X, Sep), Y]) end, Docs).
