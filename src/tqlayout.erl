@@ -56,6 +56,11 @@ do_layout({attribute, Meta, {atom, _, RawName}, [Value]}) when
 do_layout({attribute, Meta, Name, Values}) ->
   Doc = tqpp:cat([tqpp:t("-"), layout_expr(Name), call(Values), tqpp:t(".")]),
   add_comments(true, Meta, Doc);
+do_layout({shebang, Meta, String}) ->
+  case erlfmt_scan:get_anno(post_comments, Meta, []) of
+    [] -> tqpp:t(String);
+    Post -> tqpp:vcat(tqpp:t(String), stack_comments(Post))
+  end;
 do_layout(Expr) ->
   Meta = element(2, Expr),
   Doc = do_layout_expr(Expr),
