@@ -398,6 +398,17 @@ layout_binary_op('/', {atom, _, _} = Left, {integer, _, _} = Right) ->
 layout_binary_op('|', Left, Right) -> layout_union([layout_expr(Left)], Right);
 layout_binary_op('..', Left, Right) ->
   tqpp:cat([layout_expr(Left), tqpp:t(".."), layout_expr(Right)]);
+layout_binary_op(Op, Left, Right) when
+    Op =:= 'andalso';
+    Op =:= 'orelse' ->
+  OpD = tqpp:t(atom_to_list(Op)),
+  LeftD = layout_expr(Left),
+  RightD = layout_expr(Right),
+  Tail = tqpp:hsep([OpD, RightD]),
+  case style() of
+    kazoo -> tqpp:vcat([LeftD, Tail]);
+    truqu -> tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}])
+  end;
 layout_binary_op(Op, Left, Right) ->
   OpD = tqpp:t(atom_to_list(Op)),
   LeftD = layout_expr(Left),
@@ -450,10 +461,10 @@ do_layout_fun_clause(Head, empty, Body) ->
   Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
   tqpp:vcat(Prelude, tqpp:indent(4, BodyD));
 do_layout_fun_clause(Head, Guards, Body) ->
-  HeadD = tqpp:hsep([layout_expr(Head), tqpp:t("when")]),
-  GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
+  HeadD = layout_expr(Head),
+  GuardD = tqpp:hsep([tqpp:t("when"), layout_expr(Guards), tqpp:t("->")]),
   BodyD = layout_block(Body),
-  GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}]),
+  GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {2, GuardD}]),
   tqpp:vcat(GHead, tqpp:indent(4, BodyD)).
 
 layout_clause(empty, Guards, Body) -> layout_clause(Guards, empty, Body);
@@ -463,10 +474,18 @@ layout_clause(Head, empty, Body) ->
   Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
   tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {indent_size(), BodyD}]);
 layout_clause(Head, Guards, Body) ->
-  HeadD = tqpp:hsep([layout_expr(Head), tqpp:t("when")]),
-  GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
   BodyD = layout_block(Body),
-  GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}]),
+  GHead =
+    case style() of
+      kazoo ->
+        HeadD = layout_expr(Head),
+        GuardD = tqpp:hsep([tqpp:t("when"), layout_expr(Guards), tqpp:t("->")]),
+        tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {2, GuardD}]);
+      truqu ->
+        HeadD = tqpp:hsep([layout_expr(Head), tqpp:t("when")]),
+        GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
+        tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}])
+    end,
   tqpp:grouping(tqpp:t(" "), [{0, GHead}, {indent_size(), BodyD}]).
 
 layout_spec(_, AttrN, FName, [Clause]) ->
