@@ -9,7 +9,9 @@
 
 -spec layout(erlfmt_parse:abstract_form()) -> tqpp:document().
 layout({function, Meta, Clauses}) ->
-  add_comments(true, Meta, tqpp:cat(layout_clauses(Clauses), tqpp:t(".")));
+  add_comments(true, Meta, tqpp:cat(layout_fun_clauses(Clauses), tqpp:t(".")));
+layout({attribute, Meta, Name, no_parens}) ->
+  add_comments(true, Meta, tqpp:cat([tqpp:t("-"), layout_expr(Name), tqpp:t(".")]));
 layout({attribute, Meta, Name, []}) ->
   add_comments(true, Meta, tqpp:cat([tqpp:t("-"), layout_expr(Name), tqpp:t(".")]));
 layout({attribute, Meta, {atom, _, RawName} = Name, [Value]}) when
@@ -100,8 +102,19 @@ do_layout_expr({'try', _, Exprs, OfClauses, CatchClauses, After}) ->
 do_layout_expr({'catch', _, Exprs}) ->
   Exprs1 = lists:map(fun layout_expr/1, Exprs),
   tqpp:concat_with(fun (A, B) -> tqpp:cat([A, tqpp:t(":"), B]) end, Exprs1);
-do_layout_expr({'receive', _, Clauses}) ->
+do_layout_expr({'receive', _, {clauses, _, Clauses}}) ->
   surround_block(tqpp:t("receive"), layout_clauses(Clauses), tqpp:t("end"));
+do_layout_expr({'receive', _, Clauses}) when is_list(Clauses) ->
+  surround_block(tqpp:t("receive"), layout_clauses(Clauses), tqpp:t("end"));
+do_layout_expr({'receive', _, empty, {after_clause, _, AfterE, AfterB}}) ->
+  After = layout_receive_expr("receive after", AfterE, AfterB),
+  End = tqpp:t("end"),
+  tqpp:sep([After, End]);
+do_layout_expr({'receive', _, {clauses, _, Clauses}, {after_clause, _, AfterE, AfterB}}) ->
+  After = layout_receive_expr("after", AfterE, AfterB),
+  Head = before_block(tqpp:t("receive"), layout_clauses(Clauses)),
+  End = tqpp:t("end"),
+  tqpp:sep([Head, After, End]);
 do_layout_expr({'receive', _, [], AfterE, AfterB}) ->
   After = layout_receive_expr("receive after", AfterE, AfterB),
   End = tqpp:t("end"),
@@ -127,10 +140,29 @@ do_layout_expr({macro_call, _, Name, Args}) ->
 do_layout_expr({bin_element, _, Expr, Size, Types}) -> layout_bin_element(Expr, Size, Types);
 do_layout_expr({bin_size, _, Left, Right}) ->
   tqpp:cat([layout_expr(Left), tqpp:t("*"), layout_expr(Right)]);
-do_layout_expr({lc, _, Expr, Exprs}) -> layout_l_comprehension(Expr, Exprs);
-do_layout_expr({bc, _, Expr, Exprs}) -> layout_b_comprehension(Expr, Exprs);
+do_layout_expr({lc, _, Exprs, Quals}) -> layout_l_comprehension(Exprs, Quals);
+do_layout_expr({bc, _, Exprs, Quals}) -> layout_b_comprehension(Exprs, Quals);
+do_layout_expr({mc, _, Exprs, Quals}) -> layout_m_comprehension(Exprs, Quals);
+do_layout_expr({generate, _, Op, Left, Right}) -> layout_op_top(atom_to_list(Op), Left, Right);
 do_layout_expr({generate, _, Left, Right}) -> layout_op_top("<-", Left, Right);
+do_layout_expr({b_generate, _, Op, Left, Right}) -> layout_op_top(atom_to_list(Op), Left, Right);
 do_layout_expr({b_generate, _, Left, Right}) -> layout_op_top("<=", Left, Right);
+do_layout_expr({m_generate, _, Op, Left, Right}) -> layout_op_top(atom_to_list(Op), Left, Right);
+do_layout_expr({m_generate, _, Left, Right}) -> layout_op_top("<-", Left, Right);
+do_layout_expr({exprs, _, Exprs}) -> layout_block(Exprs);
+do_layout_expr({body, _, Exprs}) -> layout_block(Exprs);
+do_layout_expr({zip, _, Generators}) ->
+  tqpp:concat_with(fun (A, B) -> tqpp:hsep([A, tqpp:t("&&"), B]) end, lists:map(fun layout_expr/1, Generators));
+do_layout_expr({sigil, _, Prefix, Content, Suffix}) ->
+  tqpp:cat([tqpp:t("~"), layout_expr(Prefix), layout_expr(Content), layout_expr(Suffix)]);
+do_layout_expr({'maybe', _, Exprs}) ->
+  surround_block(tqpp:t("maybe"), layout_block(Exprs), tqpp:t("end"));
+do_layout_expr({'maybe', _, Exprs, ElseClauses}) ->
+  Head = before_block(tqpp:t("maybe"), layout_block(Exprs)),
+  Else = before_block(tqpp:t("else"), layout_clauses(ElseClauses)),
+  tqpp:sep([Head, Else, tqpp:t("end")]);
+do_layout_expr({maybe_match, _, Left, Right}) -> layout_op_top("?=", Left, Right);
+do_layout_expr({shebang, _, String}) -> tqpp:t(String);
 do_layout_expr({comment, _, _} = E) -> layout_comment(E);
 do_layout_expr(Expr) -> throw({unsupported, Expr}).
 
@@ -140,15 +172,24 @@ layout_concat(Values) -> tqpp:vcat(lists:map(fun layout_expr/1, Values)).
 %% Dealing with various common structures
 %%==============================================================================================
 
-layout_l_comprehension(Expr, Exprs) ->
-  layout_comprehension(Expr, Exprs, tqpp:t("["), tqpp:t("]")).
+layout_l_comprehension(Exprs, Quals) ->
+  layout_comprehension(Exprs, Quals, tqpp:t("["), tqpp:t("]")).
 
-layout_b_comprehension(Expr, Exprs) ->
-  tqpp:cat([tqpp:t("<"), layout_comprehension(Expr, Exprs, tqpp:t("<"), tqpp:t(">>"))]).
+layout_b_comprehension(Exprs, Quals) ->
+  tqpp:cat([tqpp:t("<"), layout_comprehension(Exprs, Quals, tqpp:t("<"), tqpp:t(">>"))]).
 
-layout_comprehension(Expr, Exprs, Before, After) ->
-  ExprD = layout_expr(Expr),
-  ExprsD = comprehension_items(Exprs),
+layout_m_comprehension(Exprs, Quals) ->
+  tqpp:cat([tqpp:t("#"), layout_comprehension(Exprs, Quals, tqpp:t("{"), tqpp:t("}"))]).
+
+layout_comprehension(Exprs, Quals, Before, After) ->
+  ExprD =
+    case Exprs of
+      [Single] -> layout_expr(Single);
+      List when is_list(List) ->
+        tqpp:concat_with(fun (A, B) -> tqpp:cat([A, tqpp:t(", "), B]) end, lists:map(fun layout_expr/1, List));
+      Single -> layout_expr(Single)
+    end,
+  ExprsD = comprehension_items(Quals),
   Vert =
     tqpp:alt( tqpp:vcat(tqpp:cat([Before, tqpp:t(" "), ExprD, tqpp:t(" "), ExprsD]), After)
             , tqpp:vcat([tqpp:cat([Before, tqpp:t(" "), ExprD]), tqpp:indent(2, ExprsD), After])
@@ -172,7 +213,7 @@ layout_receive_expr(Keyword, AfterE, AfterB) ->
 layout_field(Op, Key, Value) ->
   KeyD = tqpp:hsep([layout_expr(Key), tqpp:t(Op)]),
   ValueD = layout_expr(Value),
-  tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {2, ValueD}]), tqpp:hsep([KeyD, ValueD])).
+  tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {4, ValueD}]), tqpp:hsep([KeyD, ValueD])).
 
 layout_fun_expr({function, _, Name, Arity}) ->
   tqpp:cat([tqpp:t("fun "), layout_expr(Name), tqpp:t("/"), layout_expr(Arity)]);
@@ -189,7 +230,7 @@ layout_fun_expr({clauses, _, Clauses}) ->
   tqpp:sep([tqpp:hsep([tqpp:t("fun"), ClausesD]), tqpp:t("end")]);
 layout_fun_expr(type) -> tqpp:t("fun ()");
 layout_fun_expr({type, _, Args, Result}) ->
-  ArgsD = call(Args),
+  ArgsD = layout_expr(Args),
   ResultD = layout_expr(Result),
   tqpp:cat([tqpp:t("fun ("), ArgsD, tqpp:t(" -> "), ResultD, tqpp:t(")")]);
 layout_fun_expr(Expr) -> throw({unsupported, Expr}).
@@ -201,14 +242,20 @@ layout_try_expr(Exprs, OfClauses, CatchClauses, AfterE) ->
   Clauses = Catch ++ After,
   tqpp:sep([Head | Clauses] ++ [tqpp:t("end")]).
 
+layout_try(Exprs, none) -> before_block(tqpp:t("try"), layout_block(Exprs));
+layout_try(Exprs, empty) -> before_block(tqpp:t("try"), layout_block(Exprs));
 layout_try(Exprs, []) -> before_block(tqpp:t("try"), layout_block(Exprs));
 layout_try(Exprs, OfClauses) ->
   Body = layout_block(Exprs),
   before_block(surround_block(tqpp:t("try"), Body, tqpp:t("of")), layout_clauses(OfClauses)).
 
+layout_catch(none) -> [];
+layout_catch(empty) -> [];
 layout_catch([]) -> [];
 layout_catch(Clauses) -> [before_block(tqpp:t("catch"), layout_clauses(Clauses))].
 
+layout_after(none) -> [];
+layout_after(empty) -> [];
 layout_after([]) -> [];
 layout_after(Exprs) -> [before_block(tqpp:t("after"), layout_block(Exprs))].
 
@@ -216,8 +263,19 @@ layout_after(Exprs) -> [before_block(tqpp:t("after"), layout_block(Exprs))].
 call(Args) -> container(Args, tqpp:t("("), tqpp:t(")")).
 
 container([{comment, _, _}] = Args, L, R) -> container_o(Args, L, R);
-container([Arg], L, R) -> tqpp:cat([L, layout_expr(Arg), R]);
+container([Arg], L, R) ->
+  case has_comments(Arg) of
+    true -> container_o([Arg], L, R);
+    false -> tqpp:cat([L, layout_expr(Arg), R])
+  end;
 container(Xs, L, R) -> container_o(Xs, L, R).
+
+has_comments(E) when is_tuple(E), tuple_size(E) >= 2 ->
+  Meta = element(2, E),
+  is_map(Meta) andalso
+    (erlfmt_scan:get_anno(pre_comments, Meta, []) =/= [] orelse
+     erlfmt_scan:get_anno(post_comments, Meta, []) =/= []);
+has_comments(_) -> false.
 
 container_o(Xs, L, R) -> container_o(Xs, L, R, 0).
 
@@ -226,33 +284,35 @@ container_o([X], L, R, I) ->
   {ForceVert, X0} = layout_first_container_expr(X),
   case ForceVert of
     true -> tqpp:vcat(tqpp:cat(L, X0), tqpp:indent(I, R));
-    false -> tqpp:grouping(tqpp:empty(), [{fa, tqpp:cat(L, X0), tqpp:hsep([L, X0])}, {I, R}])
+    false -> tqpp:grouping(tqpp:empty(), [{0, tqpp:cat(L, X0)}, {I, R}])
   end;
 container_o([X | Xs], L, R, I) ->
   {ForceVert0, X0} = layout_first_container_expr(X),
   Items = lists:map(fun layout_other_container_expr/1, Xs),
   case ForceVert0 orelse lists:any(element(1, _), Items) of
     true ->
-      TheItems = lists:map(fun ({_, {_, E}}) -> E end, Items),
-      tqpp:vcat([tqpp:hsep([L, X0])] ++ TheItems ++ [tqpp:indent(I, R)]);
+      TheItems = lists:map(fun ({_, {fa, _, E}}) -> E; ({_, {_, E}}) -> E end, Items),
+      tqpp:vcat([tqpp:cat(L, X0)] ++ TheItems ++ [tqpp:indent(I, R)]);
     false ->
       TheItems = lists:map(fun ({_, E}) -> E end, Items),
       tqpp:grouping( tqpp:empty()
-                   , [{fa, tqpp:cat(L, X0), tqpp:hsep([L, X0])} | TheItems] ++ [{I, R}]
+                   , [{0, tqpp:cat(L, X0)} | TheItems] ++ [{I, R}]
                    )
   end.
 
 layout_first_container_expr({comment, _, _} = E) -> {true, layout_comment(E)};
-layout_first_container_expr(E) -> {false, layout_expr(E)}.
+layout_first_container_expr(E) -> {has_comments(E), layout_expr(E)}.
 
 layout_other_container_expr({comment, _, _} = E) ->
-  {true, {0, tqpp:cat(tqpp:t("  "), layout_comment(E))}};
-layout_other_container_expr(E) -> {false, {0, tqpp:cat(tqpp:t(", "), layout_expr(E))}}.
+  {true, {0, tqpp:cat(tqpp:t(" "), layout_comment(E))}};
+layout_other_container_expr(E) ->
+  Doc = layout_expr(E),
+  {has_comments(E), {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(","), Doc)}}.
 
 surround_block(Prefix, Entries, Suffix) ->
-  tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {2, Entries}, {0, Suffix}]).
+  tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {4, Entries}, {0, Suffix}]).
 
-before_block(Prefix, Entries) -> tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {2, Entries}]).
+before_block(Prefix, Entries) -> tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {4, Entries}]).
 
 layout_unary_op(Op, Expr) when
     Op =:= 'not';
@@ -275,7 +335,7 @@ layout_binary_op(Op, Left, Right) ->
   LeftD = layout_expr(Left),
   RightD = layout_expr(Right),
   Tail = tqpp:hsep([OpD, RightD]),
-  tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {2, Tail}]).
+  tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {4, Tail}]).
 
 layout_op_top(Op, Left, Right) -> layout_field(Op, Left, Right).
 
@@ -302,21 +362,44 @@ layout_bin_types(Types) ->
 %% Dealing with clauses
 %%==============================================================================================
 
--spec layout_clauses([erlfmt_parse:abstract_form(), ...]) -> tqpp:document().
+-spec layout_clauses(erlfmt_parse:abstract_form() | [erlfmt_parse:abstract_form(), ...]) -> tqpp:document().
+layout_clauses({clauses, Meta, Clauses}) ->
+  add_comments(false, Meta, layout_vertical_with_sep(Clauses, tqpp:t(";")));
 layout_clauses(Clauses) -> layout_vertical_with_sep(Clauses, tqpp:t(";")).
+
+layout_fun_clauses(Clauses) ->
+  vertical_with_sep([layout_fun_clause(C) || C <- Clauses], tqpp:t(";")).
+
+layout_fun_clause({clause, Meta, Head, Guards, Body}) ->
+  Doc = do_layout_fun_clause(Head, Guards, Body),
+  add_comments(false, Meta, Doc);
+layout_fun_clause(Other) ->
+  layout_expr(Other).
+
+do_layout_fun_clause(Head, empty, Body) ->
+  HeadD = layout_expr(Head),
+  BodyD = layout_block(Body),
+  Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
+  tqpp:vcat(Prelude, tqpp:indent(4, BodyD));
+do_layout_fun_clause(Head, Guards, Body) ->
+  HeadD = tqpp:hsep([layout_expr(Head), tqpp:t("when")]),
+  GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
+  BodyD = layout_block(Body),
+  GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}]),
+  tqpp:vcat(GHead, tqpp:indent(4, BodyD)).
 
 layout_clause(empty, Guards, Body) -> layout_clause(Guards, empty, Body);
 layout_clause(Head, empty, Body) ->
   HeadD = layout_expr(Head),
   BodyD = layout_block(Body),
   Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
-  tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {2, BodyD}]);
+  tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {4, BodyD}]);
 layout_clause(Head, Guards, Body) ->
   HeadD = tqpp:hsep([layout_expr(Head), tqpp:t("when")]),
   GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
   BodyD = layout_block(Body),
   GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}]),
-  tqpp:grouping(tqpp:t(" "), [{0, GHead}, {2, BodyD}]).
+  tqpp:grouping(tqpp:t(" "), [{0, GHead}, {4, BodyD}]).
 
 layout_spec(_, AttrN, FName, [Clause]) ->
   tqpp:cat(layout_spec_clause(tqpp:cat(AttrN, layout_expr(FName)), Clause), tqpp:t("."));
@@ -330,13 +413,13 @@ layout_spec(AttrL, AttrN, {atom, Meta, _} = FName, [Clause | Clauses]) ->
 layout_spec_clause(Prelude, {spec_clause, _, Head, Body, empty}) ->
   FHeadD = tqpp:cat(layout_expr(Head), tqpp:t(" ->")),
   HeadD = tqpp:cat(Prelude, FHeadD),
-  BodyD = layout_block(Body),
+  BodyD = layout_expr(Body),
   tqpp:alt( tqpp:hsep([HeadD, BodyD])
           , tqpp:cat(Prelude, tqpp:vcat(FHeadD, tqpp:indent(2, BodyD)))
           );
 layout_spec_clause(Prelude, {spec_clause, _, Head, Body, Guards}) ->
   HeadD = tqpp:cat([Prelude, layout_expr(Head), tqpp:t(" ->")]),
-  BodyD = layout_block(Body),
+  BodyD = layout_expr(Body),
   GuardD = layout_expr(Guards),
   tqpp:flat_alt( tqpp:hsep([HeadD, BodyD, tqpp:t("when"), GuardD])
                , tqpp:alt( tqpp:vcat( tqpp:hsep([HeadD, BodyD, tqpp:t("when")])
@@ -348,6 +431,8 @@ layout_spec_clause(Prelude, {spec_clause, _, Head, Body, Guards}) ->
                          )
                ).
 
+layout_block({body, Meta, Exprs}) ->
+  add_comments(false, Meta, layout_vertical_with_sep(Exprs, tqpp:t(",")));
 layout_block(Exprs) -> layout_vertical_with_sep(Exprs, tqpp:t(",")).
 
 vertical_with_sep(Docs, Sep) ->

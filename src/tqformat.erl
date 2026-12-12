@@ -121,8 +121,8 @@ read_nodes({error, {ErrLoc, Mod, Reason}, _}, Filename, _, _) ->
   throw({error, {Filename, ErrLoc, Mod, Reason}}).
 
 parse_nodes([], _, _, Cont, Warnings) -> {node_string(Cont), Warnings};
-parse_nodes([{shebang, Meta, String}], [], _, _, Warnings) ->
-  {{raw_string, Meta, String}, Warnings};
+parse_nodes([{shebang, Meta, String}], Comments, _, _, Warnings) ->
+  {{shebang, erlfmt_recomment:put_post_comments(Meta, Comments), String}, Warnings};
 parse_nodes(Tokens, Comments, Filename, Cont, Warnings) ->
   case erlfmt_parse:parse_node(Tokens) of
     {ok, Node} -> {erlfmt_recomment:recomment(Node, Comments), Warnings};
