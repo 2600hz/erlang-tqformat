@@ -688,7 +688,7 @@ add_comments(false, Meta, Doc) ->
   case style() of
     kazoo ->
       RStart = erlfmt_scan:get_inner_line(Meta),
-      EndLine = erlfmt_scan:get_end_line(Meta),
+      EndLine = erlfmt_scan:get_inner_end_line(Meta),
       {SamePre, RealPre} = lists:partition(fun ({_, #{end_location := {CL, _}}, _}) -> CL =:= RStart end, Pre),
       {SamePost, BelowPost} = lists:partition(fun ({_, #{location := {CL, _}}, _}) -> CL =:= EndLine end, Post),
       Doc1 = add_pre_comments(RealPre, false, Doc),
