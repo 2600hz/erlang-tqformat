@@ -146,27 +146,33 @@ do_layout_expr({'catch', _, Exprs}) ->
   Exprs1 = lists:map(fun layout_expr/1, Exprs),
   tqpp:concat_with(fun (A, B) -> tqpp:cat([A, tqpp:t(":"), B]) end, Exprs1);
 do_layout_expr({'receive', _, {clauses, _, Clauses}}) ->
-  surround_block(tqpp:t("receive"), layout_clauses(Clauses), tqpp:t("end"));
+  vsurround_block(tqpp:t("receive"), layout_clauses(Clauses), tqpp:t("end"));
 do_layout_expr({'receive', _, Clauses}) when is_list(Clauses) ->
-  surround_block(tqpp:t("receive"), layout_clauses(Clauses), tqpp:t("end"));
+  vsurround_block(tqpp:t("receive"), layout_clauses(Clauses), tqpp:t("end"));
 do_layout_expr({'receive', _, empty, {after_clause, _, AfterE, AfterB}}) ->
   After = layout_receive_expr("receive after", AfterE, AfterB),
   End = tqpp:t("end"),
   tqpp:sep([After, End]);
 do_layout_expr({'receive', _, {clauses, _, Clauses}, {after_clause, _, AfterE, AfterB}}) ->
   After = layout_receive_expr("after", AfterE, AfterB),
-  Head = before_block(tqpp:t("receive"), layout_clauses(Clauses)),
+  Head = vbefore_block(tqpp:t("receive"), layout_clauses(Clauses)),
   End = tqpp:t("end"),
-  tqpp:sep([Head, After, End]);
+  case style() of
+    kazoo -> tqpp:vcat([Head, After, End]);
+    truqu -> tqpp:sep([Head, After, End])
+  end;
 do_layout_expr({'receive', _, [], AfterE, AfterB}) ->
   After = layout_receive_expr("receive after", AfterE, AfterB),
   End = tqpp:t("end"),
   tqpp:sep([After, End]);
 do_layout_expr({'receive', _, Clauses, AfterE, AfterB}) ->
   After = layout_receive_expr("after", AfterE, AfterB),
-  Head = before_block(tqpp:t("receive"), layout_clauses(Clauses)),
+  Head = vbefore_block(tqpp:t("receive"), layout_clauses(Clauses)),
   End = tqpp:t("end"),
-  tqpp:sep([Head, After, End]);
+  case style() of
+    kazoo -> tqpp:vcat([Head, After, End]);
+    truqu -> tqpp:sep([Head, After, End])
+  end;
 do_layout_expr({'if', _, Clauses}) ->
   surround_block(tqpp:t("if"), layout_clauses(Clauses), tqpp:t("end"));
 do_layout_expr({map, Meta, Values}) ->
