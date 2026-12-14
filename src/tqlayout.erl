@@ -291,12 +291,19 @@ layout_fun_expr({clauses, _, Clauses}) ->
       truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
     end,
   tqpp:sep([FunD, tqpp:t("end")]);
-layout_fun_expr(type) -> tqpp:t("fun ()");
+layout_fun_expr(type) -> tqpp:t(fun_type_kw() ++ "()");
 layout_fun_expr({type, _, Args, Result}) ->
   ArgsD = layout_expr(Args),
   ResultD = layout_expr(Result),
-  tqpp:cat([tqpp:t("fun ("), ArgsD, tqpp:t(" -> "), ResultD, tqpp:t(")")]);
+  tqpp:cat([tqpp:t(fun_type_kw() ++ "("), ArgsD, tqpp:t(" -> "), ResultD, tqpp:t(")")]);
 layout_fun_expr(Expr) -> throw({unsupported, Expr}).
+
+%% Kazoo style writes fun types as fun(...); truqu style keeps the space.
+fun_type_kw() ->
+  case style() of
+    kazoo -> "fun";
+    truqu -> "fun "
+  end.
 
 layout_try_expr(Exprs, OfClauses, CatchClauses, AfterE) ->
   Head = layout_try(Exprs, OfClauses),
