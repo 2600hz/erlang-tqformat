@@ -129,13 +129,13 @@ do_layout_expr({record_field, _, Expr, Name, Key}) ->
   tqpp:cat([layout_expr(Expr), tqpp:t("#"), layout_expr(Name), tqpp:t("."), layout_expr(Key)]);
 do_layout_expr({record_index, _, Name, Key}) ->
   tqpp:cat([tqpp:t("#"), layout_expr(Name), tqpp:t("."), layout_expr(Key)]);
-do_layout_expr({record, _, Name, Values}) ->
-  tqpp:cat([tqpp:t("#"), layout_expr(Name), container_o(Values, tqpp:t("{"), tqpp:t("}"))]);
-do_layout_expr({record, _, Expr, Name, Values}) ->
+do_layout_expr({record, Meta, Name, Values}) ->
+  tqpp:cat([tqpp:t("#"), layout_expr(Name), container_o_preserve(Meta, Values, tqpp:t("{"), tqpp:t("}"))]);
+do_layout_expr({record, Meta, Expr, Name, Values}) ->
   tqpp:cat([ layout_expr(Expr)
            , tqpp:t("#")
            , layout_expr(Name)
-           , container_o(Values, tqpp:t("{"), tqpp:t("}"))
+           , container_o_preserve(Meta, Values, tqpp:t("{"), tqpp:t("}"))
            ]);
 do_layout_expr({bin, _, Values}) ->
   tqpp:cat([tqpp:t("<"), container_o(Values, tqpp:t("<"), tqpp:t(">>"), -1)]);
@@ -169,10 +169,10 @@ do_layout_expr({'receive', _, Clauses, AfterE, AfterB}) ->
   tqpp:sep([Head, After, End]);
 do_layout_expr({'if', _, Clauses}) ->
   surround_block(tqpp:t("if"), layout_clauses(Clauses), tqpp:t("end"));
-do_layout_expr({map, _, Values}) ->
-  tqpp:cat(tqpp:t("#"), container_o(Values, tqpp:t("{"), tqpp:t("}")));
-do_layout_expr({map, _, Expr, Values}) ->
-  tqpp:cat([layout_expr(Expr), tqpp:t("#"), container_o(Values, tqpp:t("{"), tqpp:t("}"))]);
+do_layout_expr({map, Meta, Values}) ->
+  tqpp:cat(tqpp:t("#"), container_o_preserve(Meta, Values, tqpp:t("{"), tqpp:t("}")));
+do_layout_expr({map, Meta, Expr, Values}) ->
+  tqpp:cat([layout_expr(Expr), tqpp:t("#"), container_o_preserve(Meta, Values, tqpp:t("{"), tqpp:t("}"))]);
 do_layout_expr({map_field_assoc, _, Key, Value}) -> layout_field("=>", Key, Value);
 do_layout_expr({map_field_exact, _, Key, Value}) -> layout_field(":=", Key, Value);
 do_layout_expr({block, _, Exprs}) ->
@@ -344,6 +344,12 @@ has_comments(E) when is_tuple(E), tuple_size(E) >= 2 ->
 has_comments(_) -> false.
 
 container_o(Xs, L, R) -> container_o(Xs, L, R, 0).
+
+container_o_preserve(Meta, Values, L, R) ->
+  case style() =:= kazoo andalso is_multiline(Meta) andalso not lists:any(fun has_comments/1, Values) of
+    true -> container_vertical(Values, L, R);
+    false -> container_o(Values, L, R)
+  end.
 
 %% Kazoo style: a container that was written across several lines stays vertical,
 %% with comma-first items. Items are never collapsed onto one line.
