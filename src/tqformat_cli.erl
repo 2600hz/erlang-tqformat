@@ -37,7 +37,7 @@ do(Args) -> exec(parse_opts(Args)).
 -spec opts() -> [tuple()].
 opts() ->
   [ {width, $w, "width", {integer, 96}, "width of paper"}
-  , {style, undefined, "style", {string, "truqu"}, "formatting style (truqu | kazoo)"}
+  , {style, undefined, "style", string, "formatting style (truqu | kazoo)"}
   , {verify, undefined, "verify", undefined, "verify only (no write)"}
   , {verbose, undefined, "verbose", undefined, "verbose"}
   , {sequential, $s, "sequential", undefined, "format files sequentially"}
@@ -73,8 +73,10 @@ parse_opts(Opts) -> parse_opts(Opts, [], default_opts()).
 parse_opts([{files, Files} | Rest], Acc, Opts) ->
   parse_opts(Rest, expand_files(Files, Acc), Opts);
 parse_opts([{width, W} | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{width => W});
-parse_opts([{style, "truqu"} | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{style => truqu});
-parse_opts([{style, "kazoo"} | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{style => kazoo});
+parse_opts([{style, S} | Rest], Acc, Opts) when S =:= "truqu"; S =:= truqu ->
+  parse_opts(Rest, Acc, Opts#{style => truqu});
+parse_opts([{style, S} | Rest], Acc, Opts) when S =:= "kazoo"; S =:= kazoo ->
+  parse_opts(Rest, Acc, Opts#{style => kazoo});
 parse_opts([{style, Other} | _], _, _) -> error_out("Unknown style: " ++ Other, 4);
 parse_opts([verify | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{mode => verify});
 parse_opts([verbose | Rest], Acc, Opts) -> parse_opts(Rest, Acc, Opts#{verbose => true});

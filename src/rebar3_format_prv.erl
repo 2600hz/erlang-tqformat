@@ -22,7 +22,7 @@ do(State) ->
   ConfigOpts = rebar_state:get(State, tqformat, []),
   ArgOpts = case rebar_state:command_parsed_args(State) of
               {ParsedArgOpts, []} -> ParsedArgOpts;
-              {ParsedArgOpts, OptFiles} -> [{files, OptFiles}, ParsedArgOpts]
+              {ParsedArgOpts, OptFiles} -> [{files, OptFiles} | ParsedArgOpts]
             end,
   Opts = case proplists:is_defined(files, ArgOpts) of
            true -> proplists:delete(files, ConfigOpts) ++ ArgOpts;
