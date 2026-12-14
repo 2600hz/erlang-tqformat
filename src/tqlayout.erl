@@ -539,7 +539,7 @@ layout_binary_op(Op, Left, Right) when
   RightD = layout_expr(Right),
   Tail = tqpp:hsep([OpD, RightD]),
   case style() of
-    kazoo -> tqpp:vcat([LeftD, Tail]);
+    kazoo -> tqpp:vcat([LeftD, tqpp:indent(indent_size(), Tail)]);
     truqu -> tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}])
   end;
 layout_binary_op(Op, Left, Right) ->
