@@ -446,7 +446,7 @@ container_o([X | Xs], L, R, I) ->
   end.
 
 layout_first_container_expr({comment, _, _} = E) -> {true, layout_comment(E)};
-layout_first_container_expr(E) -> {has_comments(E), layout_expr(E)}.
+layout_first_container_expr(E) -> {has_comments(E), layout_container_item(E)}.
 
 layout_other_container_expr({comment, _, _} = E) ->
   Pad =
@@ -456,13 +456,32 @@ layout_other_container_expr({comment, _, _} = E) ->
     end,
   {true, {0, tqpp:cat(tqpp:t(Pad), layout_comment(E))}};
 layout_other_container_expr(E) ->
-  Doc = layout_expr(E),
+  Doc = layout_container_item(E),
   Item =
     case style() of
       kazoo -> {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(","), Doc)};
       truqu -> {0, tqpp:cat(tqpp:t(", "), Doc)}
     end,
   {has_comments(E), Item}.
+
+layout_container_item(E) when is_tuple(E), tuple_size(E) >= 2 ->
+  case style() of
+    kazoo ->
+      Meta = element(2, E),
+      RStart = erlfmt_scan:get_inner_line(Meta),
+      Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+      {SamePre, RealPre} = lists:partition(fun ({_, #{end_location := {CL, _}}, _}) -> CL =:= RStart end, Pre),
+      case SamePre of
+        [] -> layout_expr(E);
+        _ ->
+          Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+          Meta1 = maps:put(post_comments, SamePre ++ Post, maps:put(pre_comments, RealPre, Meta)),
+          layout_expr(setelement(2, E, Meta1))
+      end;
+    truqu ->
+      layout_expr(E)
+  end;
+layout_container_item(E) -> layout_expr(E).
 
 surround_block(Prefix, Entries, Suffix) ->
   tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {indent_size(), Entries}, {0, Suffix}]).
@@ -694,12 +713,10 @@ add_comments(false, Meta, Doc) ->
   Post = erlfmt_scan:get_anno(post_comments, Meta, []),
   case style() of
     kazoo ->
-      RStart = erlfmt_scan:get_inner_line(Meta),
       EndLine = erlfmt_scan:get_inner_end_line(Meta),
-      {SamePre, RealPre} = lists:partition(fun ({_, #{end_location := {CL, _}}, _}) -> CL =:= RStart end, Pre),
-      {SamePost, BelowPost} = lists:partition(fun ({_, #{location := {CL, _}}, _}) -> CL =:= EndLine end, Post),
-      Doc1 = add_pre_comments(RealPre, false, Doc),
-      Doc2 = add_post_comments(SamePre ++ SamePost, Doc1),
+      {SamePost, BelowPost} = lists:partition(fun ({_, #{location := {CL, _}}, _}) -> CL =< EndLine end, Post),
+      Doc1 = add_pre_comments(Pre, false, Doc),
+      Doc2 = add_post_comments(SamePost, Doc1),
       add_below_comments(BelowPost, Doc2);
     truqu ->
       add_post_comments(Post, add_pre_comments(Pre, false, Doc))
