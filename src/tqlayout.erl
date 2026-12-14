@@ -367,9 +367,18 @@ container_o_preserve(Meta, Values, L, R) ->
 %% Kazoo style: a container that was written across several lines stays vertical,
 %% with comma-first items. Items are never collapsed onto one line.
 container_vertical([], L, R) -> tqpp:cat(L, R);
-container_vertical([X | Xs], L, R) ->
-  Items = [tqpp:cat(tqpp:t(","), layout_expr(E)) || E <- Xs],
-  tqpp:vcat([tqpp:cat(L, layout_expr(X))] ++ Items ++ [R]).
+container_vertical(Values, L, R) ->
+  [{item, First} | Rest] = lists:flatmap(fun container_part/1, Values),
+  Lines = [tqpp:cat(L, First) | [container_line(P) || P <- Rest]],
+  tqpp:vcat(Lines ++ [R]).
+
+%% [A, B | C] is parsed as [A, {cons, B, C}]: the tail goes on its own line.
+container_part({cons, _, Head, Tail}) ->
+  [{item, layout_expr(Head)}, {tail, layout_expr(Tail)}];
+container_part(E) -> [{item, layout_expr(E)}].
+
+container_line({item, D}) -> tqpp:cat(tqpp:t(","), D);
+container_line({tail, D}) -> tqpp:cat(tqpp:t("| "), D).
 
 is_multiline(Meta) ->
   erlfmt_scan:get_inner_line(Meta) =/= erlfmt_scan:get_end_line(Meta).
