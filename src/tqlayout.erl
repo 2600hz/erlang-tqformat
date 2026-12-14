@@ -273,19 +273,11 @@ layout_fun_expr({function, _, Mod, Name, Arity}) ->
            , tqpp:t("/")
            , layout_expr(Arity)
            ]);
-layout_fun_expr({clauses, _, [_]} = Clauses) ->
-  ClausesD = layout_clauses(Clauses),
-  FunD =
-    case style() of
-      kazoo -> tqpp:cat(tqpp:t("fun"), ClausesD);
-      truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
-    end,
-  tqpp:sep([FunD, tqpp:t("end")]);
 layout_fun_expr({clauses, _, Clauses}) ->
   ClausesD = layout_clauses(Clauses),
   FunD =
     case style() of
-      kazoo -> tqpp:vcat(tqpp:t("fun"), tqpp:indent(indent_size(), ClausesD));
+      kazoo -> tqpp:cat(tqpp:t("fun"), ClausesD);
       truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
     end,
   tqpp:sep([FunD, tqpp:t("end")]);
