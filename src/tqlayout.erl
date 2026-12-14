@@ -481,22 +481,21 @@ layout_other_container_expr(E) ->
 
 layout_container_item(E) when is_tuple(E), tuple_size(E) >= 2 ->
   case style() of
-    kazoo ->
-      Meta = element(2, E),
-      RStart = erlfmt_scan:get_inner_line(Meta),
-      Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
-      {SamePre, RealPre} = lists:partition(fun ({_, #{end_location := {CL, _}}, _}) -> CL =:= RStart end, Pre),
-      case SamePre of
-        [] -> layout_expr(E);
-        _ ->
-          Post = erlfmt_scan:get_anno(post_comments, Meta, []),
-          Meta1 = maps:put(post_comments, SamePre ++ Post, maps:put(pre_comments, RealPre, Meta)),
-          layout_expr(setelement(2, E, Meta1))
-      end;
-    truqu ->
-      layout_expr(E)
+    kazoo -> layout_expr(setelement(2, E, move_same_line_pre_to_post(element(2, E))));
+    truqu -> layout_expr(E)
   end;
 layout_container_item(E) -> layout_expr(E).
+
+move_same_line_pre_to_post(Meta) ->
+  RStart = erlfmt_scan:get_inner_line(Meta),
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  {SamePre, RealPre} = lists:partition(fun ({_, #{end_location := {CL, _}}, _}) -> CL =:= RStart end, Pre),
+  case SamePre of
+    [] -> Meta;
+    _ ->
+      Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+      maps:put(post_comments, SamePre ++ Post, maps:put(pre_comments, RealPre, Meta))
+  end.
 
 surround_block(Prefix, Entries, Suffix) ->
   tqpp:grouping(tqpp:t(" "), [{0, Prefix}, {indent_size(), Entries}, {0, Suffix}]).
@@ -528,7 +527,7 @@ layout_binary_op(Op, Left, Right) when
   layout_op_top(atom_to_list(Op), Left, Right);
 layout_binary_op('/', {atom, _, _} = Left, {integer, _, _} = Right) ->
   tqpp:cat([layout_expr(Left), tqpp:t("/"), layout_expr(Right)]);
-layout_binary_op('|', Left, Right) -> layout_union([layout_expr(Left)], Right);
+layout_binary_op('|', Left, Right) -> layout_union([layout_container_item(Left)], Right);
 layout_binary_op('..', Left, Right) ->
   tqpp:cat([layout_expr(Left), tqpp:t(".."), layout_expr(Right)]);
 layout_binary_op(Op, Left, Right) when
@@ -552,7 +551,12 @@ layout_binary_op(Op, Left, Right) ->
 layout_op_top(Op, Left, Right) -> layout_field(Op, Left, Right).
 
 layout_union(Acc, {op, Meta, '|', Left, Right}) ->
-  layout_union([add_comments(false, Meta, layout_expr(Left)) | Acc], Right);
+  Meta1 =
+    case style() of
+      kazoo -> move_same_line_pre_to_post(Meta);
+      truqu -> Meta
+    end,
+  layout_union([add_comments(false, Meta1, layout_container_item(Left)) | Acc], Right);
 layout_union(Acc, Right) ->
   [X | Xs] = lists:reverse([layout_expr(Right) | Acc]),
   Xs1 = lists:map(tqpp:cat(tqpp:t("| "), _), Xs),
