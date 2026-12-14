@@ -666,6 +666,21 @@ maybe_wrap_in_parens(Meta, Doc) ->
 %% Deal with comments
 %%==============================================================================================
 
+add_comments(false, Meta, Doc) ->
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+  case style() of
+    kazoo ->
+      RStart = erlfmt_scan:get_inner_line(Meta),
+      EndLine = erlfmt_scan:get_end_line(Meta),
+      {SamePre, RealPre} = lists:partition(fun ({_, #{end_location := {CL, _}}, _}) -> CL =:= RStart end, Pre),
+      {SamePost, BelowPost} = lists:partition(fun ({_, #{location := {CL, _}}, _}) -> CL =:= EndLine end, Post),
+      Doc1 = add_pre_comments(RealPre, false, Doc),
+      Doc2 = add_post_comments(SamePre ++ SamePost, Doc1),
+      add_below_comments(BelowPost, Doc2);
+    truqu ->
+      add_post_comments(Post, add_pre_comments(Pre, false, Doc))
+  end;
 add_comments(AddSpace, Meta, Doc) ->
   Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
   Start = erlfmt_scan:get_line(Meta),
@@ -673,6 +688,9 @@ add_comments(AddSpace, Meta, Doc) ->
   Separated = AddSpace andalso (RStart - Start) - length(Pre) > 1,
   Post = erlfmt_scan:get_anno(post_comments, Meta, []),
   add_post_comments(Post, add_pre_comments(Pre, Separated, Doc)).
+
+add_below_comments([], Doc) -> Doc;
+add_below_comments(Comments, Doc) -> tqpp:vcat(Doc, stack_comments(Comments)).
 
 add_pre_comments([], _, Doc) -> Doc;
 add_pre_comments(Comments, true, Doc) ->
