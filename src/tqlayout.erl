@@ -53,6 +53,16 @@ do_layout({attribute, Meta, {atom, _, RawName}, [Value]}) when
   {spec, _, FName, Clauses} = Value,
   Doc = layout_spec(string:length(AttrNameS) + 2, AttrName, FName, Clauses),
   add_comments(true, Meta, Doc);
+do_layout({attribute, Meta, {atom, _, RawName} = Name, [{list, ListMeta, Values}]}) when
+    RawName =:= export;
+    RawName =:= export_type ->
+  ListDoc =
+    case style() of
+      kazoo -> layout_export_list(ListMeta, Values);
+      truqu -> container(Values, tqpp:t("["), tqpp:t("]"))
+    end,
+  Doc = tqpp:cat([tqpp:t("-"), layout_expr(Name), tqpp:t("("), ListDoc, tqpp:t(").")]),
+  add_comments(true, Meta, Doc);
 do_layout({attribute, Meta, Name, Values}) ->
   Doc = tqpp:cat([tqpp:t("-"), layout_expr(Name), call(Values), tqpp:t(".")]),
   add_comments(true, Meta, Doc);
@@ -342,6 +352,48 @@ container_vertical([X | Xs], L, R) ->
 
 is_multiline(Meta) ->
   erlfmt_scan:get_inner_line(Meta) =/= erlfmt_scan:get_end_line(Meta).
+
+layout_export_list(_ListMeta, []) -> tqpp:t("[]");
+layout_export_list(ListMeta, Values) ->
+  Groups = group_exports(Values),
+  case {is_multiline(ListMeta), Groups} of
+    {false, [Only]} ->
+      tqpp:cat([tqpp:t("["), layout_export_group(Only), tqpp:t("]")]);
+    _ ->
+      [First | Rest] = Groups,
+      Head = tqpp:cat(tqpp:t("["), layout_export_group(First)),
+      Tail = [layout_export_rest(G) || G <- Rest],
+      tqpp:vcat([Head] ++ Tail ++ [tqpp:t("]")])
+  end.
+
+group_exports([]) -> [];
+group_exports([{comment, _, _} = C | Rest]) ->
+  [{comment, C} | group_exports(Rest)];
+group_exports([E | Rest]) ->
+  case export_name(E) of
+    none -> [[E] | group_exports(Rest)];
+    Name ->
+      {Same, Others} = take_same_export(Name, Rest, [E]),
+      [Same | group_exports(Others)]
+  end.
+
+take_same_export(Name, [E | Rest], Acc) ->
+  case not has_comments(E) andalso export_name(E) =:= Name of
+    true -> take_same_export(Name, Rest, [E | Acc]);
+    false -> {lists:reverse(Acc), [E | Rest]}
+  end;
+take_same_export(_Name, [], Acc) ->
+  {lists:reverse(Acc), []}.
+
+export_name({op, _, '/', {atom, _, Name}, {integer, _, _}}) -> Name;
+export_name(_) -> none.
+
+layout_export_group({comment, C}) -> layout_comment(C);
+layout_export_group(Es) ->
+  tqpp:concat_with(fun (A, B) -> tqpp:cat([A, tqpp:t(", "), B]) end, [layout_expr(E) || E <- Es]).
+
+layout_export_rest({comment, C}) -> tqpp:cat(tqpp:t(" "), layout_comment(C));
+layout_export_rest(Es) -> tqpp:cat(tqpp:t(","), layout_export_group(Es)).
 
 container_o([], L, R, _) -> tqpp:cat(L, R);
 container_o([X], L, R, I) ->
