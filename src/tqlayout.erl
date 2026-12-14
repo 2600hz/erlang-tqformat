@@ -236,13 +236,23 @@ layout_comprehension(Exprs, Quals, Before, After) ->
   Vert =
     case style() of
       kazoo ->
-        tqpp:vcat([tqpp:cat(Before, ExprD), tqpp:indent(1, ExprsD), After]);
+        tqpp:vcat([tqpp:cat(Before, ExprD), tqpp:indent(1, kazoo_qualifiers(Quals, ExprsD)), After]);
       truqu ->
         tqpp:alt( tqpp:vcat(tqpp:cat([Before, tqpp:t(" "), ExprD, tqpp:t(" "), ExprsD]), After)
                 , tqpp:vcat([tqpp:cat([Before, tqpp:t(" "), ExprD]), tqpp:indent(2, ExprsD), After])
                 )
     end,
-  tqpp:flat_alt(tqpp:cat([Before, ExprD, tqpp:t(" "), ExprsD, After]), Vert).
+  Flat = tqpp:cat([Before, ExprD, tqpp:t(" "), ExprsD, After]),
+  case {style(), Quals} of
+    %% Kazoo style: more than one qualifier always gets one per line.
+    {kazoo, [_, _ | _]} -> Vert;
+    _ -> tqpp:flat_alt(Flat, Vert)
+  end.
+
+%% One qualifier per line: "|| Gen", then comma-first filters/generators.
+kazoo_qualifiers([Q | Qs], _Fallback) ->
+  tqpp:vcat([tqpp:cat(tqpp:t("|| "), layout_expr(Q)) | [tqpp:cat(tqpp:t(","), layout_expr(D)) || D <- Qs]]);
+kazoo_qualifiers([], Fallback) -> Fallback.
 
 comprehension_items([X | Xs]) ->
   tqpp:cat( tqpp:t("|")
