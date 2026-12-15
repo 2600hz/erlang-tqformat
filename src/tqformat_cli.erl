@@ -122,14 +122,28 @@ error_out(Msg, Code) ->
 %%==============================================================================================
 
 -spec exec(opts()) -> any().
+%% Files are formatted in batches of at most ?MAX_PARALLEL workers: starting one worker per
+%% file exhausts the file descriptors (emfile) on large trees.
+-define(MAX_PARALLEL, 32).
+
 exec(#{files := Files, parallel := true} = Opts) ->
   Me = self(),
-  await([ spawn_monitor(fun () ->
-                              Me ! {self(), format_file(File, Opts)},
-                              ok
-                        end) || File <- Files
-        ]);
+  lists:foreach(
+    fun (Batch) ->
+        await([ spawn_monitor(fun () ->
+                                    Me ! {self(), format_file(File, Opts)},
+                                    ok
+                              end) || File <- Batch
+              ])
+    end,
+    batches(Files, ?MAX_PARALLEL)
+  );
 exec(#{files := Files, parallel := false} = Opts) -> lists:foreach(format_file(_, Opts), Files).
+
+batches([], _) -> [];
+batches(Files, N) ->
+  {Batch, Rest} = lists:split(min(N, length(Files)), Files),
+  [Batch | batches(Rest, N)].
 
 %% A worker that crashes never reports, so wait for its exit too: the run fails instead
 %% of hanging.
