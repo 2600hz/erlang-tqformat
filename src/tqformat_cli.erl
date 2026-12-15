@@ -124,15 +124,25 @@ error_out(Msg, Code) ->
 -spec exec(opts()) -> any().
 exec(#{files := Files, parallel := true} = Opts) ->
   Me = self(),
-  await([ spawn(fun () ->
-                      Me ! {self(), format_file(File, Opts)},
-                      ok
-                end) || File <- Files
+  await([ spawn_monitor(fun () ->
+                              Me ! {self(), format_file(File, Opts)},
+                              ok
+                        end) || File <- Files
         ]);
 exec(#{files := Files, parallel := false} = Opts) -> lists:foreach(format_file(_, Opts), Files).
 
+%% A worker that crashes never reports, so wait for its exit too: the run fails instead
+%% of hanging.
 await([]) -> ok;
-await([Pid | Rest]) -> receive {Pid, _} -> await(Rest) end.
+await([{Pid, Ref} | Rest]) ->
+  receive
+    {Pid, _} ->
+      erlang:demonitor(Ref, [flush]),
+      await(Rest);
+    {'DOWN', Ref, process, Pid, Reason} ->
+      print_warning({worker_crashed, Reason}),
+      erlang:halt(4)
+  end.
 
 print_warning(E) -> io:format(standard_error, "~p~n", [E]).
 

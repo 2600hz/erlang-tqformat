@@ -1,7 +1,7 @@
 -module(tqlayout).
 
 %% API
--export([layout/1, layout/2]).
+-export([layout/1, layout/2, prepare/2]).
 
 %%==============================================================================================
 %% API
@@ -24,6 +24,10 @@ layout(Form, Style) ->
     erase(tqformat_style)
   end.
 
+-spec prepare(erlfmt_parse:abstract_form(), tqformat_cli:style()) -> erlfmt_parse:abstract_form().
+prepare(Form, kazoo) -> fix_inline_pre_comments(Form);
+prepare(Form, _) -> Form.
+
 style() ->
   case get(tqformat_style) of
     kazoo -> kazoo;
@@ -40,9 +44,9 @@ do_layout({function, Meta, Clauses}) ->
   ClausesDoc =
     case style() of
       kazoo -> layout_fun_clauses(Clauses);
-      truqu -> layout_clauses(Clauses)
+      truqu -> tqpp:cat(layout_clauses(Clauses), tqpp:t("."))
     end,
-  add_comments(true, Meta, tqpp:cat(ClausesDoc, tqpp:t(".")));
+  add_comments(true, Meta, ClausesDoc);
 do_layout({attribute, Meta, Name, no_parens}) ->
   add_comments(true, Meta, tqpp:cat([tqpp:t("-"), layout_expr(Name), tqpp:t(".")]));
 do_layout({attribute, Meta, Name, []}) ->
@@ -195,7 +199,11 @@ do_layout_expr({'receive', _, Clauses, AfterE, AfterB}) ->
     truqu -> tqpp:sep([Head, After, End])
   end;
 do_layout_expr({'if', _, Clauses}) ->
-  surround_block(tqpp:t("if"), layout_clauses(Clauses), tqpp:t("end"));
+  ClausesD = layout_clauses(Clauses),
+  case last_clause_has_trail(Clauses) of
+    true -> vsurround_block(tqpp:t("if"), ClausesD, tqpp:t("end"));
+    false -> surround_block(tqpp:t("if"), ClausesD, tqpp:t("end"))
+  end;
 do_layout_expr({map, Meta, Values}) ->
   tqpp:cat(tqpp:t("#"), container_o_preserve(Meta, Values, tqpp:t("{"), tqpp:t("}")));
 do_layout_expr({map, Meta, Expr, Values}) ->
@@ -310,14 +318,17 @@ layout_fun_expr({function, _, Mod, Name, Arity}) ->
            , tqpp:t("/")
            , layout_expr(Arity)
            ]);
-layout_fun_expr({clauses, _, Clauses}) ->
+layout_fun_expr({clauses, _, Clauses} = Wrapped) ->
   ClausesD = layout_clauses(Clauses),
   FunD =
     case style() of
       kazoo -> tqpp:cat(tqpp:t("fun"), ClausesD);
       truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
     end,
-  tqpp:sep([FunD, tqpp:t("end")]);
+  case {style(), last_clause_has_trail(Wrapped)} of
+    {kazoo, true} -> tqpp:vcat(FunD, tqpp:t("end"));
+    _ -> tqpp:sep([FunD, tqpp:t("end")])
+  end;
 layout_fun_expr(type) -> tqpp:t(fun_type_kw() ++ "()");
 layout_fun_expr({type, _, Args, Result}) ->
   ArgsD = layout_expr(Args),
@@ -436,7 +447,8 @@ group_exports([]) -> [];
 group_exports([{comment, _, _} = C | Rest]) ->
   [{comment, C} | group_exports(Rest)];
 group_exports([E | Rest]) ->
-  case export_name(E) of
+  case has_comments(E) orelse export_name(E) of
+    true -> [[E] | group_exports(Rest)];
     none -> [[E] | group_exports(Rest)];
     Name ->
       {Same, Others} = take_same_export(Name, Rest, [E]),
@@ -629,11 +641,19 @@ layout_bin_types(Types) ->
 
 -spec layout_clauses(erlfmt_parse:abstract_form() | [erlfmt_parse:abstract_form(), ...]) -> tqpp:document().
 layout_clauses({clauses, Meta, Clauses}) ->
-  add_comments(false, Meta, layout_vertical_with_sep(Clauses, tqpp:t(";")));
-layout_clauses(Clauses) -> layout_vertical_with_sep(Clauses, tqpp:t(";")).
+  add_comments(false, Meta, clause_list(Clauses, tqpp:empty()));
+layout_clauses(Clauses) -> clause_list(Clauses, tqpp:empty()).
+
+%% Clauses separated by ';'. In Kazoo style the last clause is followed by nothing on its
+%% line (the enclosing 'end' is on its own line), so a trailing comment is safe there.
+clause_list(Clauses, LastSep) ->
+  case style() of
+    kazoo -> terminated_vcat([clause_parts(C) || C <- Clauses], tqpp:t(";"), LastSep);
+    truqu -> layout_vertical_with_sep(Clauses, tqpp:t(";"))
+  end.
 
 layout_fun_clauses(Clauses) ->
-  vertical_with_sep([layout_fun_clause(C) || C <- Clauses], tqpp:t(";")).
+  terminated_vcat([fun_clause_parts(C) || C <- Clauses], tqpp:t(";"), tqpp:t(".")).
 
 layout_fun_clause({clause, Meta, Head, Guards, Body}) ->
   Doc = do_layout_fun_clause(Head, Guards, Body),
@@ -641,26 +661,91 @@ layout_fun_clause({clause, Meta, Head, Guards, Body}) ->
 layout_fun_clause(Other) ->
   layout_expr(Other).
 
-do_layout_fun_clause(Head, empty, Body) ->
-  HeadD = layout_expr(Head),
-  BodyD = layout_block(Body),
-  Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
-  tqpp:vcat(Prelude, tqpp:indent(4, BodyD));
+%% Kazoo: a clause is {Doc, Trail}; Trail is a same-line comment of the body's last
+%% expression that must be placed after the separator/terminator. Clauses with
+%% post-comments fall back to the generic layout, which keeps them in place.
+fun_clause_parts({clause, Meta, Head, Guards, Body} = C) ->
+  case {style(), erlfmt_scan:get_anno(post_comments, Meta, [])} of
+    {kazoo, []} ->
+      {Meta1, ClauseTrail} = split_clause_trail(Meta),
+      {Doc, BodyTrail} = do_layout_fun_clause_parts(Head, Guards, Body),
+      {add_comments(false, Meta1, Doc), combine_trail(BodyTrail, ClauseTrail)};
+    _ -> {layout_fun_clause(C), none}
+  end;
+fun_clause_parts(C) -> {layout_fun_clause(C), none}.
+
+clause_parts({clause, Meta, Head, Guards, Body} = C) ->
+  case {style(), erlfmt_scan:get_anno(post_comments, Meta, [])} of
+    {kazoo, []} ->
+      {Meta1, ClauseTrail} = split_clause_trail(Meta),
+      {Doc, BodyTrail} = layout_clause_parts(Head, Guards, Body),
+      {add_comments(false, Meta1, Doc), combine_trail(BodyTrail, ClauseTrail)};
+    _ -> {layout_expr(C), none}
+  end;
+clause_parts(C) -> {layout_expr(C), none}.
+
+%% erlfmt attaches a comment that follows a clause's ';' (or the clause's last token) as a
+%% pre-comment of the clause, positioned after the clause's end. Take those out so they
+%% can be placed after the separator.
+split_clause_trail(Meta) ->
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  {EndL, EndC} = erlfmt_scan:get_anno(end_location, Meta, {0, 0}),
+  {Same, Keep} =
+    lists:partition(fun ({comment, #{location := {L, Col}}, _}) -> L =:= EndL andalso Col >= EndC;
+                        (_) -> false
+                    end,
+                    Pre),
+  case Same of
+    [] -> {Meta, none};
+    _ ->
+      Trail = tqpp:vcat(lists:map(fun (C) -> layout_comment(inline_comment(C)) end, Same)),
+      {maps:put(pre_comments, Keep, Meta), Trail}
+  end.
+
+combine_trail(none, T) -> T;
+combine_trail(T, none) -> T;
+combine_trail(T1, T2) -> tqpp:hsep([T1, T2]).
+
+%% True when the clause list ends with a clause whose trailing comment goes after its
+%% last token, so an 'end' that follows must go on its own line.
+last_clause_has_trail({clauses, _, Clauses}) -> last_clause_has_trail(Clauses);
+last_clause_has_trail(Clauses) when is_list(Clauses), Clauses =/= [] ->
+  case style() of
+    kazoo ->
+      case clause_parts(lists:last(Clauses)) of
+        {_, none} -> false;
+        _ -> true
+      end;
+    truqu -> false
+  end;
+last_clause_has_trail(_) -> false.
+
 do_layout_fun_clause(Head, Guards, Body) ->
+  plain_part(do_layout_fun_clause_parts(Head, Guards, Body)).
+
+do_layout_fun_clause_parts(Head, empty, Body) ->
+  HeadD = layout_expr(Head),
+  {BodyD, Trail} = body_parts(Body),
+  Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
+  {tqpp:vcat(Prelude, tqpp:indent(4, BodyD)), Trail};
+do_layout_fun_clause_parts(Head, Guards, Body) ->
   HeadD = layout_expr(Head),
   GuardD = tqpp:hsep([tqpp:t("when"), layout_expr(Guards), tqpp:t("->")]),
-  BodyD = layout_block(Body),
+  {BodyD, Trail} = body_parts(Body),
   GHead = tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {2, GuardD}]),
-  tqpp:vcat(GHead, tqpp:indent(4, BodyD)).
+  {tqpp:vcat(GHead, tqpp:indent(4, BodyD)), Trail}.
 
-layout_clause(empty, Guards, Body) -> layout_clause(Guards, empty, Body);
-layout_clause(Head, empty, Body) ->
-  HeadD = layout_expr(Head),
-  BodyD = layout_block(Body),
-  Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
-  tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {indent_size(), BodyD}]);
 layout_clause(Head, Guards, Body) ->
-  BodyD = layout_block(Body),
+  plain_part(layout_clause_parts(Head, Guards, Body)).
+
+layout_clause_parts(empty, Guards, Body) -> layout_clause_parts(Guards, empty, Body);
+layout_clause_parts(Head, empty, Body) ->
+  HeadD = layout_expr(Head),
+  {BodyD, Trail} = body_parts(Body),
+  Prelude = tqpp:hsep([HeadD, tqpp:t("->")]),
+  {tqpp:grouping(tqpp:t(" "), [{0, Prelude}, {indent_size(), BodyD}]), Trail};
+layout_clause_parts(Head, Guards, Body) ->
+  {BodyD, Trail} = body_parts(Body),
   GHead =
     case style() of
       kazoo ->
@@ -672,7 +757,47 @@ layout_clause(Head, Guards, Body) ->
         GuardD = tqpp:hsep([layout_expr(Guards), tqpp:t("->")]),
         tqpp:grouping(tqpp:t(" "), [{0, HeadD}, {4, GuardD}])
     end,
-  tqpp:grouping(tqpp:t(" "), [{0, GHead}, {indent_size(), BodyD}]).
+  {tqpp:grouping(tqpp:t(" "), [{0, GHead}, {indent_size(), BodyD}]), Trail}.
+
+plain_part({Doc, none}) -> Doc;
+plain_part({Doc, Trail}) -> tqpp:hsep([Doc, Trail]).
+
+%% Join {Doc, Trail} parts: each gets Sep (or LastSep for the last one) right after Doc,
+%% and its trailing comment after that.
+terminated_vcat(Parts, Sep, LastSep) ->
+  N = length(Parts),
+  Items =
+    [ case Trail of
+        none -> tqpp:cat(Doc, Term);
+        _ -> tqpp:hsep([tqpp:cat(Doc, Term), Trail])
+      end
+    || {I, {Doc, Trail}} <- lists:zip(lists:seq(1, N), Parts),
+       Term <- [case I =:= N of true -> LastSep; false -> Sep end]
+    ],
+  tqpp:vcat(Items).
+
+%% Kazoo: a body that is followed by ';' or '.' on the same line. The last expression's
+%% trailing comment is returned separately instead of moved above the expression.
+body_parts(Body) when is_list(Body) ->
+  case style() of
+    kazoo -> layout_block_parts(Body);
+    truqu -> {layout_block(Body), none}
+  end;
+body_parts(Body) -> {layout_block(Body), none}.
+
+layout_block_parts([]) -> {tqpp:empty(), none};
+layout_block_parts(Exprs) ->
+  {Init, [Last]} = lists:split(length(Exprs) - 1, Exprs),
+  InitDocs = [join_trail(Doc, Trail, false, tqpp:t(",")) || E <- Init, {Doc, Trail} <- [block_item(E, false)]],
+  {LastDoc, LastTrail} = last_block_part(Last),
+  {tqpp:vcat(InitDocs ++ [LastDoc]), LastTrail}.
+
+last_block_part({comment, _, _} = C) -> {layout_comment(own_comment(C)), none};
+last_block_part(E) ->
+  case block_item(E, false) of
+    {Doc, []} -> {Doc, none};
+    {Doc, [Trail]} -> {Doc, Trail}
+  end.
 
 layout_spec(_, AttrN, FName, [Clause]) ->
   tqpp:cat(layout_spec_clause(tqpp:cat(AttrN, layout_expr(FName)), Clause), tqpp:t("."));
@@ -821,7 +946,13 @@ add_post_comments(Comments, Doc) ->
 
 stack_comments(Comments) -> tqpp:vcat(lists:map(fun layout_comment/1, Comments)).
 
-layout_comment({comment, _Meta, Lines}) -> tqpp:vcat(lists:map(fun tqpp:t/1, Lines)).
+layout_comment({comment, _Meta, Lines}) ->
+  Fun =
+    case style() of
+      kazoo -> fun tqpp:comment/1;
+      truqu -> fun tqpp:t/1
+    end,
+  tqpp:vcat(lists:map(Fun, Lines)).
 
 %% Kazoo style: erlfmt_recomment attaches an inline trailing comment on the first
 %% element of a container (or the head of a cons) as a pre_comment on an enclosing
@@ -876,6 +1007,23 @@ fix_qualifier_comments({Tag, Meta, Exprs, [First | Rest]}) when
 fix_qualifier_comments({Tag, Meta, Exprs, Quals}) when
     (Tag =:= lc orelse Tag =:= bc orelse Tag =:= mc), is_list(Quals) ->
   {Tag, Meta, Exprs, move_qualifier_comments(Quals)};
+%% A comment after the last clause of an 'if' is attached to the 'if' node. Move it onto
+%% the last clause so it stays after that clause's body.
+fix_qualifier_comments({'if', Meta, [_ | _] = Clauses}) ->
+  {Keep, Clauses1} =
+    lists:foldl(
+      fun (Clause, {Pre, Acc}) ->
+          {EndL, EndC} = end_of(Clause),
+          {Same, Rest} =
+            lists:partition(fun ({comment, #{location := {L, Col}}, _}) -> L =:= EndL andalso Col >= EndC;
+                                (_) -> false
+                            end,
+                            Pre),
+          {Rest, [prepend_pre_comments(Same, Clause) | Acc]}
+      end,
+      {erlfmt_scan:get_anno(pre_comments, Meta, []), []},
+      Clauses),
+  {'if', maps:put(pre_comments, Keep, Meta), lists:reverse(Clauses1)};
 fix_qualifier_comments(Node) -> Node.
 
 %% Walk the qualifiers: each one's same-line-after-its-end comments and the comments

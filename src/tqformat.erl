@@ -47,7 +47,8 @@ format_string(String) -> format_string(String, truqu).
 format_string(String, Style) ->
   case read_string_nodes(String) of
     {ok, Forms, Warnings} ->
-      Result = fold_docs(Forms, 96, Style),
+      Prepared = [tqlayout:prepare(Form, Style) || Form <- Forms],
+      Result = fold_docs(Prepared, 96, Style),
       {ok, unicode:characters_to_list(Result), Warnings};
     {error, _} = Err -> Err
   end.
@@ -65,7 +66,8 @@ format(Filename, Width) -> format(Filename, Width, truqu).
 format(Filename, Width, Style) ->
   case read_nodes(Filename) of
     {ok, Forms, Warnings} ->
-      Result = fold_docs(Forms, Width, Style),
+      Prepared = [tqlayout:prepare(Form, Style) || Form <- Forms],
+      Result = fold_docs(Prepared, Width, Style),
       {ok, unicode:characters_to_binary(Result), Warnings};
     {error, _} = Err -> Err
   end.

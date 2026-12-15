@@ -1,7 +1,7 @@
 -module(tqpp).
 
 %% Primitives
--export([t/1, empty/0]).
+-export([t/1, empty/0, comment/1]).
 
 %% Combinators
 -export([ indent/2
@@ -15,6 +15,7 @@
         , alt/2
         , flat_alt/2
         , grouping/2
+        , trail/2
         ]).
 
 %% Rendering
@@ -30,7 +31,9 @@
       | {indent, integer(), document()}
       | {flat_alt, document(), document()}
       | {alt, document(), document()}
-      | {grouping, document(), [{integer(), document()} | {fa, document(), document()}]}.
+      | {grouping, document(), [{integer(), document()} | {fa, document(), document()}]}
+      | {c, unicode:chardata()}
+      | {trail, document(), [document(), ...]}.
 
 %%==============================================================================================
 %% Primitives
@@ -38,6 +41,18 @@
 
 -spec t(string()) -> document().
 t(T) -> {s, string:length(T), T}.
+
+%% A comment: it takes no width, so it never makes the code before it wrap, and it
+%% closes its line, so no layout may put anything after it (see ?EOL_WIDTH).
+-spec comment(string()) -> document().
+comment(T) -> {c, T}.
+
+%% `trail(Doc, Comments)': Doc followed by end-of-line comments. Whatever is concatenated
+%% after it on the same line goes between Doc and the comments, so a separator never ends
+%% up behind a comment; the comments are placed when the line ends (flush) or at rendering.
+-spec trail(document(), [document(), ...]) -> document().
+trail({trail, D, Cs0}, Cs) -> {trail, D, Cs0 ++ Cs};
+trail(D, Cs) -> {trail, D, Cs}.
 
 -spec empty() -> document().
 empty() -> t([]).
@@ -47,6 +62,9 @@ empty() -> t([]).
 %%==============================================================================================
 
 -spec cat(Left :: document(), Right :: document()) -> document().
+cat({trail, L, Cs1}, {trail, R, Cs2}) -> {trail, cat(L, R), Cs1 ++ Cs2};
+cat({trail, L, Cs}, R) -> {trail, cat(L, R), Cs};
+cat(L, {trail, R, Cs}) -> {trail, cat(L, R), Cs};
 cat({s, LS, LC}, {s, RS, RC}) -> {s, LS + RS, [LC, RC]};
 cat(L, R) -> {cat, L, R}.
 
@@ -69,14 +87,17 @@ hsep(Docs) -> concat_with(fun (L, R) -> cat([L, t(" "), R]) end, Docs).
 sep(Docs) -> grouping(t(" "), [{0, Doc} || Doc <- Docs]).
 
 -spec alt(document(), document()) -> document().
+alt({trail, Left, Cs}, {trail, Right, Cs}) -> {trail, alt(Left, Right), Cs};
 alt(Left, Right) -> {alt, Left, Right}.
 
 -spec indent(integer(), document()) -> document().
 indent(0, Doc) -> Doc;
+indent(I, {trail, D, Cs}) -> {trail, indent(I, D), Cs};
 indent(I, {indent, I2, D}) -> indent(I + I2, D);
 indent(I, Doc) -> {indent, I, Doc}.
 
 -spec flat_alt(document(), document()) -> document().
+flat_alt({trail, Left, Cs}, {trail, Right, Cs}) -> trail(flat_alt(Left, Right), Cs);
 flat_alt(Left, Right) ->
   case flattened(Left) of
     no_flat -> Right;
@@ -87,7 +108,16 @@ flat_alt(Left, Right) ->
     GDoc :: {Ident :: integer(), document()}
           | {fa, Horizontal :: document(), Vertical :: document()}.
 grouping(_, [{_, Doc}]) -> Doc;
-grouping(Sep, Docs) -> {grouping, Sep, Docs}.
+grouping(Sep, Docs) ->
+  case lift_trail(lists:last(Docs)) of
+    {Cs, Last} -> trail(grouping(Sep, lists:droplast(Docs) ++ [Last]), Cs);
+    none -> {grouping, Sep, Docs}
+  end.
+
+%% A trail on the last member ends the grouping's last line in either layout.
+lift_trail({I, {trail, D, Cs}}) -> {Cs, {I, D}};
+lift_trail({fa, {trail, H, Cs}, {trail, V, Cs}}) -> {Cs, {fa, H, V}};
+lift_trail(_) -> none.
 
 %%==============================================================================================
 %% Internal combinators
@@ -95,10 +125,16 @@ grouping(Sep, Docs) -> {grouping, Sep, Docs}.
 
 -spec flush(document()) -> document().
 flush({flush, _} = D) -> D;
+flush({trail, D, Cs}) -> flush(resolve_trail(D, Cs));
 flush(D) -> {flush, D}.
+
+%% The first comment goes on the document's last line, the others below it.
+resolve_trail(D, Cs) -> hsep([D, vcat(Cs)]).
 
 -spec flattened(document()) -> no_flat | document().
 flattened({s, _, _} = D) -> D;
+flattened({c, _} = D) -> D;
+flattened({trail, D, Cs}) -> flattened(resolve_trail(D, Cs));
 flattened({cat, L, R}) ->
   case flattened(L) of
     no_flat -> no_flat;
@@ -147,6 +183,10 @@ flattened({grouping, Sep, Docs}) ->
        ).
 -record(line, {content = [] :: unicode:chardata(), indent = 0 :: integer()}).
 
+%% last_width of a comment. Anything concatenated after it on the same line gets a
+%% max_width beyond any paper, so such layouts are only chosen if nothing else exists.
+-define(EOL_WIDTH, 16#1000000).
+
 -type lines() :: [#line{}].
 -type layout() :: {#m{}, [lines()]}.
 
@@ -181,6 +221,9 @@ spacing_help(N, Acc) -> spacing_help(N - 1, [$\s | Acc]).
 -spec interpret(pos_integer(), document()) -> [layout(), ...].
 interpret(_, {s, Length, Content}) ->
   [{#m{height = 0, last_width = Length, max_width = Length}, [#line{content = Content}]}];
+interpret(_, {c, Content}) ->
+  [{#m{height = 0, last_width = ?EOL_WIDTH, max_width = 0}, [#line{content = Content}]}];
+interpret(W, {trail, D, Cs}) -> interpret(W, resolve_trail(D, Cs));
 interpret(W, {cat, LDoc, RDoc}) ->
   [Ls, Rs] = pmap(interpret(W, _), [LDoc, RDoc]),
   best_layouts(merge_all([concat_l_rs(W, L, Rs) || L <- Ls]));
@@ -234,8 +277,8 @@ only_single_line(Layouts) -> lists:takewhile(fun ({#m{height = H}, _}) -> H == 0
 %%
 
 -spec concat_l(layout(), layout()) -> layout().
-concat_l({#m{height = 0, max_width = 0}, _}, R) -> R;
-concat_l(L, {#m{height = 0, max_width = 0}, _}) -> L;
+concat_l({#m{height = 0, max_width = 0, last_width = 0}, _}, R) -> R;
+concat_l(L, {#m{height = 0, max_width = 0, last_width = 0}, _}) -> L;
 concat_l({#m{height = 0} = LM, [L]}, {#m{height = 0} = LR, [R]}) ->
   {concat_m(LM, LR), [concat_line(L, R)]};
 concat_l({#m{last_width = 0} = LM, LC}, {RM, RC}) ->
