@@ -68,8 +68,29 @@ format(Filename, Width, Style) ->
     {ok, Forms, Warnings} ->
       Prepared = [tqlayout:prepare(Form, Style) || Form <- Forms],
       Result = fold_docs(Prepared, Width, Style),
-      {ok, unicode:characters_to_binary(Result), Warnings};
+      Bin = unicode:characters_to_binary(Result),
+      WidthWarnings =
+        case Style of
+          kazoo -> width_warnings(Filename, Bin, Width);
+          _ -> []
+        end,
+      {ok, Bin, Warnings ++ WidthWarnings};
     {error, _} = Err -> Err
+  end.
+
+width_warnings(Filename, Bin, Width) ->
+  Lines = string:split(unicode:characters_to_list(Bin), "\n", all),
+  [ {Filename, LineNo, tqformat, {line_too_long, Len, Width}}
+  || {LineNo, Line} <- lists:enumerate(Lines),
+     not is_comment_line(Line),
+     Len <- [string:length(Line)],
+     Len > Width
+  ].
+
+is_comment_line(Line) ->
+  case string:trim(Line, leading) of
+    [$% | _] -> true;
+    _ -> false
   end.
 
 handle_result(Res, stdin, _) -> io:put_chars(Res);

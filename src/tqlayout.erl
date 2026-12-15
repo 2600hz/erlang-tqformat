@@ -130,7 +130,12 @@ do_layout_expr({tuple, _, Values}) ->
 do_layout_expr({op, _Meta, Op, Expr}) -> layout_unary_op(Op, Expr);
 do_layout_expr({op, _Meta, Op, Left, Right}) -> layout_binary_op(Op, Left, Right);
 do_layout_expr({'case', _, Expr, Clauses}) ->
-  Prefix = surround_block(tqpp:t("case"), layout_expr(Expr), tqpp:t("of")),
+  Prefix =
+    case style() of
+      kazoo ->
+        tqpp:grouping(tqpp:t(" "), [{0, tqpp:hsep([tqpp:t("case"), layout_expr(Expr)])}, {0, tqpp:t("of")}]);
+      truqu -> surround_block(tqpp:t("case"), layout_expr(Expr), tqpp:t("of"))
+    end,
   vsurround_block(Prefix, layout_clauses(Clauses), tqpp:t("end"));
 do_layout_expr({cons, _, Head, Tail}) ->
   HeadD = layout_expr(Head),
