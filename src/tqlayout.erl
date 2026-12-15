@@ -692,12 +692,17 @@ block_item(E, false) ->
   Doc = layout_expr(setelement(2, E, Meta1)),
   case Trailing ++ Post of
     [] -> {Doc, []};
-    Trail -> {Doc, [tqpp:vcat(lists:map(fun layout_comment/1, Trail))]}
+    Trail -> {Doc, [tqpp:vcat(lists:map(fun (C) -> layout_comment(inline_comment(C)) end, Trail))]}
   end.
 
 join_trail(Doc, [], true, _Sep) -> Doc;
 join_trail(Doc, [], false, Sep) -> tqpp:cat(Doc, Sep);
 join_trail(Doc, [Trail], false, Sep) -> tqpp:hsep([tqpp:cat(Doc, Sep), Trail]).
+
+inline_comment({comment, Meta, Lines}) -> {comment, Meta, lists:map(fun single_percent/1, Lines)}.
+
+single_percent([$%, $% | Rest]) -> single_percent([$% | Rest]);
+single_percent(Line) -> Line.
 
 own_comment({comment, Meta, Lines}) -> {comment, Meta, lists:map(fun double_percent/1, Lines)}.
 
@@ -757,7 +762,13 @@ add_pre_comments(Comments, true, Doc) ->
 add_pre_comments(Comments, false, Doc) -> tqpp:vcat(stack_comments(Comments), Doc).
 
 add_post_comments([], Doc) -> Doc;
-add_post_comments(Comments, Doc) -> tqpp:hsep([Doc, stack_comments(Comments)]).
+add_post_comments(Comments, Doc) ->
+  Comments1 =
+    case style() of
+      kazoo -> lists:map(fun inline_comment/1, Comments);
+      truqu -> Comments
+    end,
+  tqpp:hsep([Doc, stack_comments(Comments1)]).
 
 stack_comments(Comments) -> tqpp:vcat(lists:map(fun layout_comment/1, Comments)).
 
