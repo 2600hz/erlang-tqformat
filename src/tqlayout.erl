@@ -835,9 +835,12 @@ fix_inline_pre_comments(Node) when is_tuple(Node), tuple_size(Node) >= 2, is_map
     [] -> Node1;
     Pre ->
       {Line, Col} = erlfmt_scan:get_anno(inner_location, Meta, erlfmt_scan:get_anno(location, Meta)),
+      %% Only comments that sit inside the node (before its end) belong to its children.
+      %% A comment after the node's end (e.g. `{ok, 1}. % note`) must stay where it is.
+      End = erlfmt_scan:get_anno(end_location, Meta, {0, 0}),
       {SameLine, KeepPre} =
         lists:partition(
-          fun ({_, #{location := {CL, CCol}}, _}) -> CL =:= Line andalso CCol > Col;
+          fun ({_, #{location := {CL, CCol}}, _}) -> CL =:= Line andalso CCol > Col andalso {CL, CCol} < End;
               (_) -> false
           end,
           Pre
