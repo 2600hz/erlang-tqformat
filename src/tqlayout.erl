@@ -828,8 +828,9 @@ layout_comment({comment, _Meta, Lines}) -> tqpp:vcat(lists:map(fun tqpp:t/1, Lin
 %% form/container/cons. Push such same-line comments down to the element's post_comments
 %% so they stay on the field/element they document.
 fix_inline_pre_comments(Node) when is_tuple(Node), tuple_size(Node) >= 2, is_map(element(2, Node)) ->
-  Meta = element(2, Node),
-  Node1 = map_children(fun fix_inline_pre_comments/1, Node),
+  Node0 = map_children(fun fix_inline_pre_comments/1, Node),
+  Node1 = fix_qualifier_comments(Node0),
+  Meta = element(2, Node1),
   case erlfmt_scan:get_anno(pre_comments, Meta, []) of
     [] -> Node1;
     Pre ->
@@ -852,6 +853,86 @@ fix_inline_pre_comments(Node) when is_tuple(Node), tuple_size(Node) >= 2, is_map
 fix_inline_pre_comments(List) when is_list(List) ->
   lists:map(fun fix_inline_pre_comments/1, List);
 fix_inline_pre_comments(Other) -> Other.
+
+%% Kazoo style: a comment written after a comprehension qualifier's comma (on the same
+%% line as the previous qualifier's end) is erlfmt-attached to the next qualifier as a
+%% pre-comment. Move it to the previous qualifier so it stays trailing on that line.
+fix_qualifier_comments({Tag, Meta, Exprs, [First | Rest]}) when
+    (Tag =:= lc orelse Tag =:= bc orelse Tag =:= mc), is_map(element(2, First)) ->
+  %% A comment after the first qualifier's comma can be attached to the comprehension node.
+  {EndL, EndC} = end_of(First),
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  {Same, Keep} =
+    lists:partition(fun ({comment, #{location := {L, Col}}, _}) -> L =:= EndL andalso Col >= EndC;
+                        (_) -> false
+                    end,
+                    Pre),
+  First1 = prepend_pre_comments(Same, First),
+  Meta1 = maps:put(pre_comments, Keep, Meta),
+  {Tag, Meta1, Exprs, move_qualifier_comments([First1 | Rest])};
+fix_qualifier_comments({Tag, Meta, Exprs, Quals}) when
+    (Tag =:= lc orelse Tag =:= bc orelse Tag =:= mc), is_list(Quals) ->
+  {Tag, Meta, Exprs, move_qualifier_comments(Quals)};
+fix_qualifier_comments(Node) -> Node.
+
+%% Walk the qualifiers: each one's same-line-after-its-end comments and the comments
+%% on the previous qualifier's end line become post_comments of that qualifier.
+move_qualifier_comments([Last]) -> [take_same_line_post(Last, end_of(Last))];
+move_qualifier_comments([P, C | Rest]) ->
+  P1 = take_same_line_post(P, end_of(P)),
+  {P2, C1} = take_same_line_post_from(P1, end_of(P1), C),
+  [P2 | move_qualifier_comments([C1 | Rest])];
+move_qualifier_comments([]) -> [].
+
+prepend_pre_comments([], Node) -> Node;
+prepend_pre_comments(Comments, Node) ->
+  Meta = element(2, Node),
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  setelement(2, Node, maps:put(pre_comments, Comments ++ Pre, Meta)).
+
+end_of(Node) when is_tuple(Node), tuple_size(Node) >= 2, is_map(element(2, Node)) ->
+  erlfmt_scan:get_anno(end_location, element(2, Node), {0, 0});
+end_of(_) -> {0, 0}.
+
+%% Move Node's own pre-comments that sit on its end line (after the end) to post_comments.
+take_same_line_post(Node, {EndL, EndC}) when is_tuple(Node), tuple_size(Node) >= 2, is_map(element(2, Node)) ->
+  Meta = element(2, Node),
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  {Same, Keep} =
+    lists:partition(fun ({comment, #{location := {L, Col}}, _}) -> L =:= EndL andalso Col >= EndC;
+                        (_) -> false
+                    end,
+                    Pre),
+  case Same of
+    [] -> Node;
+    _ ->
+      Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+      setelement(2, Node, maps:put(pre_comments, Keep, maps:put(post_comments, Post ++ Same, Meta)))
+  end;
+take_same_line_post(Node, _) -> Node.
+
+%% Move comments from Src's pre-comments that sit on the line/column of End (or after)
+%% into Dst's post_comments. Returns {UpdatedDst, UpdatedSrc}.
+take_same_line_post_from(Dst, End, Src) when is_tuple(Dst), tuple_size(Dst) >= 2, is_map(element(2, Dst)),
+                                             is_tuple(Src), tuple_size(Src) >= 2, is_map(element(2, Src)) ->
+  {EndL, EndC} = End,
+  SMeta = element(2, Src),
+  Pre = erlfmt_scan:get_anno(pre_comments, SMeta, []),
+  {Same, Keep} =
+    lists:partition(fun ({comment, #{location := {L, Col}}, _}) -> L =:= EndL andalso Col >= EndC;
+                        (_) -> false
+                    end,
+                    Pre),
+  case Same of
+    [] -> {Dst, Src};
+    _ ->
+      DMeta = element(2, Dst),
+      DPost = erlfmt_scan:get_anno(post_comments, DMeta, []),
+      Dst1 = setelement(2, Dst, maps:put(post_comments, DPost ++ Same, DMeta)),
+      Src1 = setelement(2, Src, maps:put(pre_comments, Keep, SMeta)),
+      {Dst1, Src1}
+  end;
+take_same_line_post_from(Dst, _End, Src) -> {Dst, Src}.
 
 map_children(Fun, Tuple) ->
   [Tag, Meta | Rest] = tuple_to_list(Tuple),
