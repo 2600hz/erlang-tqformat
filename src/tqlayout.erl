@@ -942,12 +942,12 @@ add_pre_comments(Comments, false, Doc) -> tqpp:vcat(stack_comments(Comments), Do
 
 add_post_comments([], Doc) -> Doc;
 add_post_comments(Comments, Doc) ->
-  Comments1 =
-    case style() of
-      kazoo -> lists:map(fun inline_comment/1, Comments);
-      truqu -> Comments
-    end,
-  tqpp:hsep([Doc, stack_comments(Comments1)]).
+  case style() of
+    %% A trail: whatever follows Doc (a separator, the enclosing ';' or '.') is placed
+    %% before the comment, so it is never commented out.
+    kazoo -> tqpp:trail(Doc, [stack_comments(lists:map(fun inline_comment/1, Comments))]);
+    truqu -> tqpp:hsep([Doc, stack_comments(Comments)])
+  end.
 
 stack_comments(Comments) -> tqpp:vcat(lists:map(fun layout_comment/1, Comments)).
 
