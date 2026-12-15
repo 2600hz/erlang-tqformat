@@ -13,7 +13,16 @@ layout(Form) -> layout(Form, truqu).
 -spec layout(erlfmt_parse:abstract_form(), tqformat_cli:style()) -> tqpp:document().
 layout(Form, Style) ->
   put(tqformat_style, Style),
-  try do_layout(Form) after erase(tqformat_style) end.
+  try
+    Form1 =
+      case Style of
+        kazoo -> fix_inline_pre_comments(Form);
+        _ -> Form
+      end,
+    do_layout(Form1)
+  after
+    erase(tqformat_style)
+  end.
 
 style() ->
   case get(tqformat_style) of
@@ -104,12 +113,16 @@ do_layout_expr({remote, _, Left, Right}) ->
 do_layout_expr({concat, _, Values}) -> layout_concat(Values);
 do_layout_expr({clause, _, Head, Guards, Body}) -> layout_clause(Head, Guards, Body);
 do_layout_expr({call, _, Name, Args}) -> tqpp:cat(layout_expr(Name), call(Args));
-do_layout_expr({list, Meta, Values}) ->
-  case style() =:= kazoo andalso is_multiline(Meta) andalso not lists:any(fun has_comments/1, Values) of
+do_layout_expr({list, _, Values}) ->
+  case style() =:= kazoo andalso items_multiline(Values) andalso not lists:any(fun has_comments/1, Values) of
     true -> container_vertical(Values, tqpp:t("["), tqpp:t("]"));
     false -> container(Values, tqpp:t("["), tqpp:t("]"))
   end;
-do_layout_expr({tuple, _, Values}) -> container(Values, tqpp:t("{"), tqpp:t("}"));
+do_layout_expr({tuple, _, Values}) ->
+  case style() =:= kazoo andalso items_multiline(Values) andalso not lists:any(fun has_comments/1, Values) of
+    true -> container_vertical(Values, tqpp:t("{"), tqpp:t("}"));
+    false -> container(Values, tqpp:t("{"), tqpp:t("}"))
+  end;
 do_layout_expr({op, _Meta, Op, Expr}) -> layout_unary_op(Op, Expr);
 do_layout_expr({op, _Meta, Op, Left, Right}) -> layout_binary_op(Op, Left, Right);
 do_layout_expr({'case', _, Expr, Clauses}) ->
@@ -118,7 +131,10 @@ do_layout_expr({'case', _, Expr, Clauses}) ->
 do_layout_expr({cons, _, Head, Tail}) ->
   HeadD = layout_expr(Head),
   TailD = tqpp:hsep([tqpp:t("|"), layout_expr(Tail)]),
-  tqpp:sep([HeadD, TailD]);
+  case style() =:= kazoo andalso has_comments(Head) of
+    true -> tqpp:vcat(HeadD, TailD);
+    false -> tqpp:sep([HeadD, TailD])
+  end;
 do_layout_expr({'fun', _, Expr}) -> layout_fun_expr(Expr);
 do_layout_expr({args, _, Values}) -> call(Values);
 do_layout_expr({guard_or, _, Guards}) -> layout_guard(tqpp:t(";"), Guards);
@@ -137,6 +153,11 @@ do_layout_expr({record, Meta, Expr, Name, Values}) ->
            , layout_expr(Name)
            , container_o_preserve(Meta, Values, tqpp:t("{"), tqpp:t("}"))
            ]);
+do_layout_expr({bin, _, [Arg]}) when element(1, Arg) =/= comment ->
+  case style() =:= kazoo andalso not has_comments(Arg) of
+    true -> tqpp:cat([tqpp:t("<<"), layout_expr(Arg), tqpp:t(">>")]);
+    false -> tqpp:cat([tqpp:t("<"), container_o([Arg], tqpp:t("<"), tqpp:t(">>"), -1)])
+  end;
 do_layout_expr({bin, _, Values}) ->
   tqpp:cat([tqpp:t("<"), container_o(Values, tqpp:t("<"), tqpp:t(">>"), -1)]);
 do_layout_expr({'...', _}) -> tqpp:t("...");
@@ -276,7 +297,7 @@ layout_receive_expr(Keyword, AfterE, AfterB) ->
 
 layout_field(Op, Key, Value) ->
   KeyD = tqpp:hsep([layout_expr(Key), tqpp:t(Op)]),
-  ValueD = layout_expr(Value),
+  ValueD = layout_container_item(Value),
   tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {indent_size(), ValueD}]), tqpp:hsep([KeyD, ValueD])).
 
 layout_fun_expr({function, _, Name, Arity}) ->
@@ -339,7 +360,11 @@ layout_after([]) -> [];
 layout_after(Exprs) -> [vbefore_block(tqpp:t("after"), layout_block(Exprs))].
 
 -spec call([any()]) -> tqpp:document().
-call(Args) -> container(Args, tqpp:t("("), tqpp:t(")")).
+call(Args) ->
+  case style() =:= kazoo andalso items_multiline(Args) andalso not lists:any(fun has_comments/1, Args) of
+    true -> container_vertical(Args, tqpp:t("("), tqpp:t(")"));
+    false -> container(Args, tqpp:t("("), tqpp:t(")"))
+  end.
 
 container([{comment, _, _}] = Args, L, R) -> container_o(Args, L, R);
 container([Arg], L, R) ->
@@ -358,8 +383,8 @@ has_comments(_) -> false.
 
 container_o(Xs, L, R) -> container_o(Xs, L, R, 0).
 
-container_o_preserve(Meta, Values, L, R) ->
-  case style() =:= kazoo andalso is_multiline(Meta) andalso not lists:any(fun has_comments/1, Values) of
+container_o_preserve(_Meta, Values, L, R) ->
+  case style() =:= kazoo andalso items_multiline(Values) andalso not lists:any(fun has_comments/1, Values) of
     true -> container_vertical(Values, L, R);
     false -> container_o(Values, L, R)
   end.
@@ -380,21 +405,32 @@ container_part(E) -> [{item, layout_expr(E)}].
 container_line({item, D}) -> tqpp:cat(tqpp:t(","), D);
 container_line({tail, D}) -> tqpp:cat(tqpp:t("| "), D).
 
-is_multiline(Meta) ->
-  erlfmt_scan:get_inner_line(Meta) =/= erlfmt_scan:get_end_line(Meta).
+items_multiline([First | Rest]) when Rest =/= [] ->
+  Last = lists:last(Rest),
+  case is_tuple(First) andalso tuple_size(First) >= 2 andalso is_map(element(2, First)) andalso
+       is_tuple(Last) andalso tuple_size(Last) >= 2 andalso is_map(element(2, Last)) of
+    true ->
+      erlfmt_scan:get_inner_line(element(2, First)) =/= erlfmt_scan:get_inner_line(element(2, Last));
+    false -> false
+  end;
+items_multiline(_) -> false.
 
 layout_export_list(_ListMeta, []) -> tqpp:t("[]");
-layout_export_list(ListMeta, Values) ->
+layout_export_list(_ListMeta, Values) ->
   Groups = group_exports(Values),
-  case {is_multiline(ListMeta), Groups} of
-    {false, [Only]} ->
-      tqpp:cat([tqpp:t("["), layout_export_group(Only), tqpp:t("]")]);
-    _ ->
-      [First | Rest] = Groups,
-      Head = tqpp:cat(tqpp:t("["), layout_export_group(First)),
-      Tail = [layout_export_rest(G) || G <- Rest],
-      tqpp:vcat([Head] ++ Tail ++ [tqpp:t("]")])
+  case Groups of
+    [Only] when is_list(Only) ->
+      case lists:any(fun has_comments/1, Only) of
+        false -> tqpp:cat([tqpp:t("["), layout_export_group(Only), tqpp:t("]")]);
+        true -> layout_export_vertical(Groups)
+      end;
+    _ -> layout_export_vertical(Groups)
   end.
+
+layout_export_vertical([First | Rest]) ->
+  Head = tqpp:cat(tqpp:t("["), layout_export_group(First)),
+  Tail = [layout_export_rest(G) || G <- Rest],
+  tqpp:vcat([Head] ++ Tail ++ [tqpp:t("]")]).
 
 group_exports([]) -> [];
 group_exports([{comment, _, _} = C | Rest]) ->
@@ -471,20 +507,33 @@ layout_other_container_expr({comment, _, _} = E) ->
     end,
   {true, {0, tqpp:cat(tqpp:t(Pad), layout_comment(E))}};
 layout_other_container_expr(E) ->
-  Doc = layout_container_item(E),
+  {HasPre, Doc} = layout_container_item_info(E),
   Item =
     case style() of
-      kazoo -> {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(","), Doc)};
+      kazoo ->
+        VertSep =
+          case HasPre of
+            true -> ", ";
+            false -> ","
+          end,
+        {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(VertSep), Doc)};
       truqu -> {0, tqpp:cat(tqpp:t(", "), Doc)}
     end,
   {has_comments(E), Item}.
 
-layout_container_item(E) when is_tuple(E), tuple_size(E) >= 2 ->
+layout_container_item(E) ->
+  {_, Doc} = layout_container_item_info(E),
+  Doc.
+
+layout_container_item_info(E) when is_tuple(E), tuple_size(E) >= 2 ->
   case style() of
-    kazoo -> layout_expr(setelement(2, E, move_same_line_pre_to_post(element(2, E))));
-    truqu -> layout_expr(E)
+    kazoo ->
+      Meta1 = move_same_line_pre_to_post(element(2, E)),
+      HasPre = erlfmt_scan:get_anno(pre_comments, Meta1, []) =/= [],
+      {HasPre, layout_expr(setelement(2, E, Meta1))};
+    truqu -> {false, layout_expr(E)}
   end;
-layout_container_item(E) -> layout_expr(E).
+layout_container_item_info(E) -> {false, layout_expr(E)}.
 
 move_same_line_pre_to_post(Meta) ->
   RStart = erlfmt_scan:get_inner_line(Meta),
@@ -773,6 +822,113 @@ add_post_comments(Comments, Doc) ->
 stack_comments(Comments) -> tqpp:vcat(lists:map(fun layout_comment/1, Comments)).
 
 layout_comment({comment, _Meta, Lines}) -> tqpp:vcat(lists:map(fun tqpp:t/1, Lines)).
+
+%% Kazoo style: erlfmt_recomment attaches an inline trailing comment on the first
+%% element of a container (or the head of a cons) as a pre_comment on an enclosing
+%% form/container/cons. Push such same-line comments down to the element's post_comments
+%% so they stay on the field/element they document.
+fix_inline_pre_comments(Node) when is_tuple(Node), tuple_size(Node) >= 2, is_map(element(2, Node)) ->
+  Meta = element(2, Node),
+  Node1 = map_children(fun fix_inline_pre_comments/1, Node),
+  case erlfmt_scan:get_anno(pre_comments, Meta, []) of
+    [] -> Node1;
+    Pre ->
+      {Line, Col} = erlfmt_scan:get_anno(inner_location, Meta, erlfmt_scan:get_anno(location, Meta)),
+      {SameLine, KeepPre} =
+        lists:partition(
+          fun ({_, #{location := {CL, CCol}}, _}) -> CL =:= Line andalso CCol > Col;
+              (_) -> false
+          end,
+          Pre
+        ),
+      case SameLine of
+        [] -> Node1;
+        _ ->
+          {Remaining, Node2} = push_comments_down(SameLine, Node1),
+          Meta1 = maps:put(pre_comments, KeepPre ++ Remaining, element(2, Node2)),
+          setelement(2, Node2, Meta1)
+      end
+  end;
+fix_inline_pre_comments(List) when is_list(List) ->
+  lists:map(fun fix_inline_pre_comments/1, List);
+fix_inline_pre_comments(Other) -> Other.
+
+map_children(Fun, Tuple) ->
+  [Tag, Meta | Rest] = tuple_to_list(Tuple),
+  list_to_tuple([Tag, Meta | lists:map(Fun, Rest)]).
+
+push_comments_down(Comments, Node) ->
+  lists:foldl(
+    fun (C, {Rem, N}) ->
+        case push_one_comment(C, N) of
+          {ok, N1} -> {Rem, N1};
+          not_found -> {Rem ++ [C], N}
+        end
+    end,
+    {[], Node},
+    Comments
+  ).
+
+push_one_comment(C, {cons, Meta, Head, Tail}) ->
+  case attach_if_same_line(C, Head) of
+    {ok, Head1} -> {ok, {cons, Meta, Head1, Tail}};
+    not_found ->
+      case push_one_comment(C, Head) of
+        {ok, Head1} -> {ok, {cons, Meta, Head1, Tail}};
+        not_found -> not_found
+      end
+  end;
+push_one_comment(C, {Tag, Meta, [First | Rest]}) when Tag =:= list; Tag =:= tuple; Tag =:= map ->
+  case push_to_first_elem(C, First) of
+    {ok, First1} -> {ok, {Tag, Meta, [First1 | Rest]}};
+    not_found -> not_found
+  end;
+push_one_comment(C, {Tag, Meta, A, [First | Rest]}) when Tag =:= map; Tag =:= record ->
+  case push_to_first_elem(C, First) of
+    {ok, First1} -> {ok, {Tag, Meta, A, [First1 | Rest]}};
+    not_found -> not_found
+  end;
+push_one_comment(C, {record, Meta, Expr, Name, [First | Rest]}) ->
+  case push_to_first_elem(C, First) of
+    {ok, First1} -> {ok, {record, Meta, Expr, Name, [First1 | Rest]}};
+    not_found -> not_found
+  end;
+push_one_comment(C, Node) when is_tuple(Node), tuple_size(Node) >= 2, is_map(element(2, Node)) ->
+  [Tag, Meta | Rest] = tuple_to_list(Node),
+  case push_one_in_list(C, Rest) of
+    {ok, Rest1} -> {ok, list_to_tuple([Tag, Meta | Rest1])};
+    not_found -> not_found
+  end;
+push_one_comment(C, List) when is_list(List) -> push_one_in_list(C, List);
+push_one_comment(_, _) -> not_found.
+
+push_one_in_list(_, []) -> not_found;
+push_one_in_list(C, [H | T]) ->
+  case push_one_comment(C, H) of
+    {ok, H1} -> {ok, [H1 | T]};
+    not_found ->
+      case push_one_in_list(C, T) of
+        {ok, T1} -> {ok, [H | T1]};
+        not_found -> not_found
+      end
+  end.
+
+push_to_first_elem(C, First) ->
+  case push_one_comment(C, First) of
+    {ok, First1} -> {ok, First1};
+    not_found -> attach_if_same_line(C, First)
+  end.
+
+attach_if_same_line({_, #{location := {CL, CCol}}, _} = C, Node) when
+    is_tuple(Node), tuple_size(Node) >= 2, is_map(element(2, Node)) ->
+  Meta = element(2, Node),
+  case erlfmt_scan:get_anno(end_location, Meta, undefined) of
+    {CL, EndCol} when CCol >= EndCol ->
+      Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+      {ok, setelement(2, Node, maps:put(post_comments, [C | Post], Meta))};
+    _ -> not_found
+  end;
+attach_if_same_line(_, _) -> not_found.
 
 %% Local variables:
 %% mode: erlang
