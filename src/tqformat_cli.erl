@@ -146,6 +146,21 @@ await([{Pid, Ref} | Rest]) ->
 
 print_warning(E) -> io:format(standard_error, "~p~n", [E]).
 
+print_warnings(_, []) -> ok;
+print_warnings(File, Warnings) ->
+  Lines = [format_warning(W) || W <- Warnings],
+  io:put_chars(standard_error, ["[warning] ", file_label(File), $\n | Lines]).
+
+file_label(stdin) -> "stdin";
+file_label(File) -> File.
+
+format_warning({_File, LineNo, tqformat, {line_too_long, Len, Width}}) ->
+  io_lib:format(
+    "  - line ~B exceeds line width (~B characters long; max width ~B characters)~n",
+    [LineNo, Len, Width]
+  );
+format_warning(Other) -> io_lib:format("  - ~p~n", [Other]).
+
 -spec format_file(stdin | file:name_all(), opts()) -> ok | no_return().
 format_file(File, Opts) ->
   Start = erlang:timestamp(),
@@ -153,7 +168,7 @@ format_file(File, Opts) ->
   format_status(File, Start, erlang:timestamp(), Opts),
   case Res of
     {ok, Warnings} ->
-      lists:foreach(fun print_warning/1, Warnings),
+      print_warnings(File, Warnings),
       ok;
     {error, E} ->
       print_warning(E),
