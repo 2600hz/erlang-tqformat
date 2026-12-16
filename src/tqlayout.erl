@@ -326,9 +326,11 @@ layout_fun_expr({function, _, Mod, Name, Arity}) ->
 layout_fun_expr({clauses, _, Clauses} = Wrapped) ->
   ClausesD = layout_clauses(Clauses),
   FunD =
-    case style() of
-      kazoo -> tqpp:cat(tqpp:t("fun"), ClausesD);
-      truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
+    case {style(), Clauses} of
+      %% a named fun: "fun Name(...)", the name is not glued to the keyword
+      {kazoo, [{clause, _, {call, _, _, _}, _, _} | _]} -> tqpp:hsep([tqpp:t("fun"), ClausesD]);
+      {kazoo, _} -> tqpp:cat(tqpp:t("fun"), ClausesD);
+      {truqu, _} -> tqpp:hsep([tqpp:t("fun"), ClausesD])
     end,
   case {style(), last_clause_has_trail(Wrapped)} of
     {kazoo, true} -> tqpp:vcat(FunD, tqpp:t("end"));
