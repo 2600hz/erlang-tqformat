@@ -310,8 +310,13 @@ layout_receive_expr(Keyword, AfterE, AfterB) ->
 
 layout_field(Op, Key, Value) ->
   KeyD = tqpp:hsep([layout_expr(Key), tqpp:t(Op)]),
-  ValueD = layout_container_item(Value),
-  tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {indent_size(), ValueD}]), tqpp:hsep([KeyD, ValueD])).
+  {HasPre, ValueD} = layout_container_item_info(Value),
+  Broken = tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {indent_size(), ValueD}]),
+  case style() =:= kazoo andalso HasPre of
+    %% "Key = %% comment" would put the comment on the key's line
+    true -> Broken;
+    false -> tqpp:alt(Broken, tqpp:hsep([KeyD, ValueD]))
+  end.
 
 layout_fun_expr({function, _, Name, Arity}) ->
   tqpp:cat([tqpp:t("fun "), layout_expr(Name), tqpp:t("/"), layout_expr(Arity)]);
@@ -615,8 +620,11 @@ layout_binary_op(Op, Left, Right) when
 layout_binary_op(Op, Left, Right) ->
   OpD = tqpp:t(atom_to_list(Op)),
   LeftD = layout_expr(Left),
-  RightD = layout_expr(Right),
-  Tail = tqpp:hsep([OpD, RightD]),
+  Tail =
+    case style() of
+      kazoo -> operand_tail(OpD, #{}, Right);
+      truqu -> tqpp:hsep([OpD, layout_expr(Right)])
+    end,
   tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}]).
 
 %% Kazoo style: "a orelse b orelse c" (right-nested) is one chain, every operator at the same
