@@ -504,7 +504,12 @@ container_o([X], L, R, I) ->
   end;
 container_o([X | Xs], L, R, I) ->
   {ForceVert0, X0} = layout_first_container_expr(X),
-  Items = lists:map(fun layout_other_container_expr/1, Xs),
+  Parts =
+    case style() of
+      kazoo -> lists:flatmap(fun cons_parts/1, Xs);
+      truqu -> Xs
+    end,
+  Items = lists:map(fun layout_other_container_expr/1, Parts),
   case ForceVert0 orelse lists:any(element(1, _), Items) of
     true ->
       TheItems = lists:map(fun ({_, {fa, _, E}}) -> E; ({_, {_, E}}) -> E end, Items),
@@ -524,6 +529,11 @@ container_o([X | Xs], L, R, I) ->
       tqpp:grouping(tqpp:empty(), [First | TheItems] ++ [{I, R}])
   end.
 
+%% Kazoo style: [A, B | C] is parsed as [A, {cons, B, C}]; the tail is its own part, "| C",
+%% as container_vertical/3 lays it out.
+cons_parts({cons, _, Head, Tail}) -> [Head, {tail, Tail}];
+cons_parts(X) -> [X].
+
 layout_first_container_expr({comment, _, _} = E) -> {true, layout_comment(E)};
 layout_first_container_expr(E) -> {has_comments(E), layout_container_item(E)}.
 
@@ -534,6 +544,9 @@ layout_other_container_expr({comment, _, _} = E) ->
       truqu -> "  "
     end,
   {true, {0, tqpp:cat(tqpp:t(Pad), layout_comment(E))}};
+layout_other_container_expr({tail, Tail}) ->
+  {Pre, Doc} = split_pre_comments(Tail),
+  {has_comments(Tail), {fa, tqpp:cat(tqpp:t(" | "), Doc), prefixed("| ", Pre, Doc)}};
 layout_other_container_expr(E) ->
   {_, Doc} = layout_container_item_info(E),
   Item =
