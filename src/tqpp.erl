@@ -111,13 +111,32 @@ grouping(_, [{_, Doc}]) -> Doc;
 grouping(Sep, Docs) ->
   case lift_trail(lists:last(Docs)) of
     {Cs, Last} -> trail(grouping(Sep, lists:droplast(Docs) ++ [Last]), Cs);
-    none -> {grouping, Sep, Docs}
+    none -> inner_trails(Sep, Docs)
   end.
 
 %% A trail on the last member ends the grouping's last line in either layout.
 lift_trail({I, {trail, D, Cs}}) -> {Cs, {I, D}};
 lift_trail({fa, {trail, H, Cs}, {trail, V, Cs}}) -> {Cs, {fa, H, V}};
 lift_trail(_) -> none.
+
+%% A trail on an earlier member, as X in "case X of": laid out vertically it stays on that
+%% member's line; on one line it goes to the end of the line.
+inner_trails(Sep, Docs) ->
+  Lifted = lists:map(fun lift_trail/1, Docs),
+  case lists:append([Cs || {Cs, _} <- Lifted]) of
+    [] -> {grouping, Sep, Docs};
+    Cs ->
+      Bare = [ case L of
+                 {_, Member} -> Member;
+                 none -> Doc
+               end
+               || {L, Doc} <- lists:zip(Lifted, Docs)
+             ],
+      case flattened({grouping, Sep, Bare}) of
+        no_flat -> {grouping, Sep, Docs};
+        Flat -> {alt, trail(Flat, Cs), {grouping, Sep, Docs}}
+      end
+  end.
 
 %%==============================================================================================
 %% Internal combinators
