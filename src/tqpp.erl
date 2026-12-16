@@ -225,36 +225,36 @@ interpret(_, {c, Content}) ->
   [{#m{height = 0, last_width = ?EOL_WIDTH, max_width = 0}, [#line{content = Content}]}];
 interpret(W, {trail, D, Cs}) -> interpret(W, resolve_trail(D, Cs));
 interpret(W, {cat, LDoc, RDoc}) ->
-  [Ls, Rs] = pmap(interpret(W, _), [LDoc, RDoc]),
+  [Ls, Rs] = lists:map(interpret(W, _), [LDoc, RDoc]),
   best_layouts(merge_all([concat_l_rs(W, L, Rs) || L <- Ls]));
 interpret(W, {flush, Doc}) -> [flush_l(L) || L <- interpret(W, Doc)];
 interpret(W, {indent, I, Doc}) ->
   Layouts = best_layouts(discard_invalid(W - I, interpret(W - I, Doc))),
   [indent_l(L, I) || L <- Layouts];
 interpret(W, {flat_alt, LDoc, RDoc}) ->
-  [Ls, Rs] = pmap(interpret(W, _), [LDoc, RDoc]),
+  [Ls, Rs] = lists:map(interpret(W, _), [LDoc, RDoc]),
   best_layouts(discard_invalid(W, merge(Ls, Rs)));
 interpret(W, {alt, LDoc, RDoc}) ->
-  [Ls, Rs] = pmap(interpret(W, _), [LDoc, RDoc]),
+  [Ls, Rs] = lists:map(interpret(W, _), [LDoc, RDoc]),
   best_layouts(discard_invalid(W, merge(Ls, Rs)));
 interpret(W, {grouping, SepDoc, IDocs}) ->
   [Sep] = interpret(W, SepDoc),
-  ILayouts = pmap( fun ({I, Doc}) -> {I, interpret(W, Doc)};
-                       ({fa, FDoc, VDoc}) -> {fa, interpret(W, FDoc), interpret(W, VDoc)}
-                   end
-                 , IDocs
-                 ),
-  HCatElements = pmap( fun ({_, Layouts}) -> only_single_line(Layouts);
-                           ({fa, Layouts, _}) -> only_single_line(Layouts)
-                       end
-                     , ILayouts
-                     ),
-  VCatElements = pmap( fun ({0, Layouts}) -> Layouts;
-                           ({I, Layouts}) -> lists:map(indent_l(_, I), Layouts);
-                           ({fa, _, Layouts}) -> Layouts
-                       end
-                     , ILayouts
-                     ),
+  ILayouts = lists:map( fun ({I, Doc}) -> {I, interpret(W, Doc)};
+                            ({fa, FDoc, VDoc}) -> {fa, interpret(W, FDoc), interpret(W, VDoc)}
+                        end
+                      , IDocs
+                      ),
+  HCatElements = lists:map( fun ({_, Layouts}) -> only_single_line(Layouts);
+                                ({fa, Layouts, _}) -> only_single_line(Layouts)
+                            end
+                          , ILayouts
+                          ),
+  VCatElements = lists:map( fun ({0, Layouts}) -> Layouts;
+                                ({I, Layouts}) -> lists:map(indent_l(_, I), Layouts);
+                                ({fa, _, Layouts}) -> Layouts
+                            end
+                          , ILayouts
+                          ),
   Horizontal = foldr1(fun (Xs, Ys) -> concat_ls(W, Xs, Ys, Sep) end, HCatElements),
   Vertical = foldr1(fun (Xs, Ys) -> vconcat_ls(W, Xs, Ys) end, VCatElements),
   best_layouts(discard_invalid(W, merge(Horizontal, Vertical))).
@@ -412,15 +412,6 @@ pop_last(Xs) ->
              , null
              , Xs
              ).
-
-pmap(_, []) -> [];
-pmap(F, [X]) -> [F(X)];
-pmap(F, Es) ->
-  Parent = self(),
-  collect([spawn(fun () -> Parent ! {self(), F(E)} end) || E <- Es]).
-
-collect([]) -> [];
-collect([Pid | Next]) -> receive {Pid, Res} -> [Res | collect(Next)] end.
 
 %% Local variables:
 %% mode: erlang
