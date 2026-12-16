@@ -291,7 +291,7 @@ layout_comprehension(Exprs, Quals, Before, After) ->
 
 %% One qualifier per line: "|| Gen", then comma-first filters/generators.
 kazoo_qualifiers([Q | Qs], _Fallback) ->
-  tqpp:vcat([tqpp:cat(tqpp:t("|| "), layout_expr(Q)) | [tqpp:cat(tqpp:t(","), layout_expr(D)) || D <- Qs]]);
+  tqpp:vcat([kazoo_prefixed("|| ", Q) | [kazoo_prefixed(",", D) || D <- Qs]]);
 kazoo_qualifiers([], Fallback) -> Fallback.
 
 comprehension_items([X | Xs]) ->
@@ -483,6 +483,10 @@ layout_export_group(Es) ->
   tqpp:concat_with(fun (A, B) -> tqpp:cat([A, tqpp:t(", "), B]) end, [layout_expr(E) || E <- Es]).
 
 layout_export_rest({comment, C}) -> tqpp:cat(tqpp:t(" "), layout_comment(C));
+%% a commented export is a group of its own: its comments go above its ",name/arity" line
+layout_export_rest([E]) ->
+  {Pre, Doc} = split_pre_comments(E),
+  prefixed(",", Pre, Doc);
 layout_export_rest(Es) -> tqpp:cat(tqpp:t(","), layout_export_group(Es)).
 
 container_o([], L, R, _) -> tqpp:cat(L, R);
@@ -531,19 +535,25 @@ layout_other_container_expr({comment, _, _} = E) ->
     end,
   {true, {0, tqpp:cat(tqpp:t(Pad), layout_comment(E))}};
 layout_other_container_expr(E) ->
-  {HasPre, Doc} = layout_container_item_info(E),
+  {_, Doc} = layout_container_item_info(E),
   Item =
     case style() of
       kazoo ->
-        VertSep =
-          case HasPre of
-            true -> ", ";
-            false -> ","
-          end,
-        {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(VertSep), Doc)};
+        %% comments on lines of their own go above the ",item" line, not between , and item
+        {Pre, Bare} = split_pre_comments(E),
+        {fa, tqpp:cat(tqpp:t(", "), Doc), prefixed(",", Pre, Bare)};
       truqu -> {0, tqpp:cat(tqpp:t(", "), Doc)}
     end,
   {has_comments(E), Item}.
+
+kazoo_prefixed(Prefix, E) ->
+  {Pre, Doc} = split_pre_comments(E),
+  prefixed(Prefix, Pre, Doc).
+
+%% Kazoo style: "Prefix Doc", with comments of their own above it, aligned with Doc.
+prefixed(Prefix, [], Doc) -> tqpp:cat(tqpp:t(Prefix), Doc);
+prefixed(Prefix, Pre, Doc) ->
+  tqpp:vcat(tqpp:indent(string:length(Prefix), stack_comments(Pre)), tqpp:cat(tqpp:t(Prefix), Doc)).
 
 layout_container_item(E) ->
   {_, Doc} = layout_container_item_info(E),
