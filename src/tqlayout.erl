@@ -602,12 +602,15 @@ layout_binary_op(Op, Left, Right) when
     Op =:= 'andalso';
     Op =:= 'orelse' ->
   OpD = tqpp:t(atom_to_list(Op)),
-  LeftD = layout_expr(Left),
-  RightD = layout_expr(Right),
-  Tail = tqpp:hsep([OpD, RightD]),
   case style() of
-    kazoo -> tqpp:vcat([LeftD, tqpp:indent(indent_size(), Tail)]);
-    truqu -> tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}])
+    kazoo ->
+      [{_, First} | Rest] = bool_chain(Op, [{#{}, Left}], Right),
+      Branches = [tqpp:indent(indent_size(), operand_tail(OpD, Meta, B)) || {Meta, B} <- Rest],
+      Post = lists:append([erlfmt_scan:get_anno(post_comments, Meta, []) || {Meta, _} <- Rest]),
+      add_post_comments(Post, tqpp:vcat([layout_expr(First) | Branches]));
+    truqu ->
+      Tail = tqpp:hsep([OpD, layout_expr(Right)]),
+      tqpp:grouping(tqpp:t(" "), [{0, layout_expr(Left)}, {indent_size(), Tail}])
   end;
 layout_binary_op(Op, Left, Right) ->
   OpD = tqpp:t(atom_to_list(Op)),
@@ -615,6 +618,40 @@ layout_binary_op(Op, Left, Right) ->
   RightD = layout_expr(Right),
   Tail = tqpp:hsep([OpD, RightD]),
   tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}]).
+
+%% Kazoo style: "a orelse b orelse c" (right-nested) is one chain, every operator at the same
+%% indent. A parenthesised operand is not part of the chain.
+bool_chain(Op, Acc, {op, Meta, Op, Left, Right} = Node) ->
+  case erlfmt_scan:get_anno(parens, Meta, false) of
+    true -> lists:reverse([{#{}, Node} | Acc]);
+    false -> bool_chain(Op, [{Meta, Left} | Acc], Right)
+  end;
+bool_chain(_, Acc, Right) -> lists:reverse([{#{}, Right} | Acc]).
+
+%% Kazoo style: "Op Operand". Comments on lines of their own above the operand, or above the
+%% chain node it starts (OpMeta), go above the operator, not after it; a comment of OpMeta on
+%% the operand's own line follows the operand.
+operand_tail(OpD, OpMeta, Operand) ->
+  {Pre, Doc} = split_pre_comments(Operand),
+  {Same, Above} = split_same_line_pre(OpMeta),
+  Line = tqpp:hsep([OpD, add_post_comments(Same, Doc)]),
+  case Above ++ Pre of
+    [] -> Line;
+    Comments -> tqpp:vcat(stack_comments(Comments), Line)
+  end.
+
+%% E laid out without the comments on lines of their own above it, and those comments; a
+%% comment on E's own first line stays with E, trailing.
+split_pre_comments(E) when is_tuple(E), tuple_size(E) >= 2, is_map(element(2, E)) ->
+  Meta = move_same_line_pre_to_post(element(2, E)),
+  {erlfmt_scan:get_anno(pre_comments, Meta, []), layout_expr(setelement(2, E, maps:put(pre_comments, [], Meta)))};
+split_pre_comments(E) -> {[], layout_expr(E)}.
+
+split_same_line_pre(Meta) when map_size(Meta) =:= 0 -> {[], []};
+split_same_line_pre(Meta) ->
+  Moved = move_same_line_pre_to_post(Meta),
+  Same = erlfmt_scan:get_anno(post_comments, Moved, []) -- erlfmt_scan:get_anno(post_comments, Meta, []),
+  {Same, erlfmt_scan:get_anno(pre_comments, Moved, [])}.
 
 layout_op_top(Op, Left, Right) -> layout_field(Op, Left, Right).
 
