@@ -16,7 +16,7 @@ layout(Form, Style) ->
   try
     Form1 =
       case Style of
-        kazoo -> fix_inline_pre_comments(Form);
+        kazoo -> fix_inline_pre_comments(sink_tree(Form));
         _ -> Form
       end,
     do_layout(Form1)
@@ -25,7 +25,7 @@ layout(Form, Style) ->
   end.
 
 -spec prepare(erlfmt_parse:abstract_form(), tqformat_cli:style()) -> erlfmt_parse:abstract_form().
-prepare(Form, kazoo) -> fix_inline_pre_comments(Form);
+prepare(Form, kazoo) -> fix_inline_pre_comments(sink_tree(Form));
 prepare(Form, _) -> Form.
 
 style() ->
@@ -291,7 +291,7 @@ layout_comprehension(Exprs, Quals, Before, After) ->
 
 %% One qualifier per line: "|| Gen", then comma-first filters/generators.
 kazoo_qualifiers([Q | Qs], _Fallback) ->
-  tqpp:vcat([tqpp:cat(tqpp:t("|| "), layout_expr(Q)) | [tqpp:cat(tqpp:t(","), layout_expr(D)) || D <- Qs]]);
+  tqpp:vcat([kazoo_prefixed("|| ", Q) | [kazoo_prefixed(",", D) || D <- Qs]]);
 kazoo_qualifiers([], Fallback) -> Fallback.
 
 comprehension_items([X | Xs]) ->
@@ -310,8 +310,13 @@ layout_receive_expr(Keyword, AfterE, AfterB) ->
 
 layout_field(Op, Key, Value) ->
   KeyD = tqpp:hsep([layout_expr(Key), tqpp:t(Op)]),
-  ValueD = layout_container_item(Value),
-  tqpp:alt(tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {indent_size(), ValueD}]), tqpp:hsep([KeyD, ValueD])).
+  {HasPre, ValueD} = layout_container_item_info(Value),
+  Broken = tqpp:grouping(tqpp:t(" "), [{0, KeyD}, {indent_size(), ValueD}]),
+  case style() =:= kazoo andalso HasPre of
+    %% "Key = %% comment" would put the comment on the key's line
+    true -> Broken;
+    false -> tqpp:alt(Broken, tqpp:hsep([KeyD, ValueD]))
+  end.
 
 layout_fun_expr({function, _, Name, Arity}) ->
   tqpp:cat([tqpp:t("fun "), layout_expr(Name), tqpp:t("/"), layout_expr(Arity)]);
@@ -326,9 +331,11 @@ layout_fun_expr({function, _, Mod, Name, Arity}) ->
 layout_fun_expr({clauses, _, Clauses} = Wrapped) ->
   ClausesD = layout_clauses(Clauses),
   FunD =
-    case style() of
-      kazoo -> tqpp:cat(tqpp:t("fun"), ClausesD);
-      truqu -> tqpp:hsep([tqpp:t("fun"), ClausesD])
+    case {style(), Clauses} of
+      %% a named fun: "fun Name(...)", the name is not glued to the keyword
+      {kazoo, [{clause, _, {call, _, _, _}, _, _} | _]} -> tqpp:hsep([tqpp:t("fun"), ClausesD]);
+      {kazoo, _} -> tqpp:cat(tqpp:t("fun"), ClausesD);
+      {truqu, _} -> tqpp:hsep([tqpp:t("fun"), ClausesD])
     end,
   case {style(), last_clause_has_trail(Wrapped)} of
     {kazoo, true} -> tqpp:vcat(FunD, tqpp:t("end"));
@@ -476,6 +483,10 @@ layout_export_group(Es) ->
   tqpp:concat_with(fun (A, B) -> tqpp:cat([A, tqpp:t(", "), B]) end, [layout_expr(E) || E <- Es]).
 
 layout_export_rest({comment, C}) -> tqpp:cat(tqpp:t(" "), layout_comment(C));
+%% a commented export is a group of its own: its comments go above its ",name/arity" line
+layout_export_rest([E]) ->
+  {Pre, Doc} = split_pre_comments(E),
+  prefixed(",", Pre, Doc);
 layout_export_rest(Es) -> tqpp:cat(tqpp:t(","), layout_export_group(Es)).
 
 container_o([], L, R, _) -> tqpp:cat(L, R);
@@ -493,7 +504,12 @@ container_o([X], L, R, I) ->
   end;
 container_o([X | Xs], L, R, I) ->
   {ForceVert0, X0} = layout_first_container_expr(X),
-  Items = lists:map(fun layout_other_container_expr/1, Xs),
+  Parts =
+    case style() of
+      kazoo -> lists:flatmap(fun cons_parts/1, Xs);
+      truqu -> Xs
+    end,
+  Items = lists:map(fun layout_other_container_expr/1, Parts),
   case ForceVert0 orelse lists:any(element(1, _), Items) of
     true ->
       TheItems = lists:map(fun ({_, {fa, _, E}}) -> E; ({_, {_, E}}) -> E end, Items),
@@ -513,6 +529,11 @@ container_o([X | Xs], L, R, I) ->
       tqpp:grouping(tqpp:empty(), [First | TheItems] ++ [{I, R}])
   end.
 
+%% Kazoo style: [A, B | C] is parsed as [A, {cons, B, C}]; the tail is its own part, "| C",
+%% as container_vertical/3 lays it out.
+cons_parts({cons, _, Head, Tail}) -> [Head, {tail, Tail}];
+cons_parts(X) -> [X].
+
 layout_first_container_expr({comment, _, _} = E) -> {true, layout_comment(E)};
 layout_first_container_expr(E) -> {has_comments(E), layout_container_item(E)}.
 
@@ -523,20 +544,29 @@ layout_other_container_expr({comment, _, _} = E) ->
       truqu -> "  "
     end,
   {true, {0, tqpp:cat(tqpp:t(Pad), layout_comment(E))}};
+layout_other_container_expr({tail, Tail}) ->
+  {Pre, Doc} = split_pre_comments(Tail),
+  {has_comments(Tail), {fa, tqpp:cat(tqpp:t(" | "), Doc), prefixed("| ", Pre, Doc)}};
 layout_other_container_expr(E) ->
-  {HasPre, Doc} = layout_container_item_info(E),
+  {_, Doc} = layout_container_item_info(E),
   Item =
     case style() of
       kazoo ->
-        VertSep =
-          case HasPre of
-            true -> ", ";
-            false -> ","
-          end,
-        {fa, tqpp:cat(tqpp:t(", "), Doc), tqpp:cat(tqpp:t(VertSep), Doc)};
+        %% comments on lines of their own go above the ",item" line, not between , and item
+        {Pre, Bare} = split_pre_comments(E),
+        {fa, tqpp:cat(tqpp:t(", "), Doc), prefixed(",", Pre, Bare)};
       truqu -> {0, tqpp:cat(tqpp:t(", "), Doc)}
     end,
   {has_comments(E), Item}.
+
+kazoo_prefixed(Prefix, E) ->
+  {Pre, Doc} = split_pre_comments(E),
+  prefixed(Prefix, Pre, Doc).
+
+%% Kazoo style: "Prefix Doc", with comments of their own above it, aligned with Doc.
+prefixed(Prefix, [], Doc) -> tqpp:cat(tqpp:t(Prefix), Doc);
+prefixed(Prefix, Pre, Doc) ->
+  tqpp:vcat(tqpp:indent(string:length(Prefix), stack_comments(Pre)), tqpp:cat(tqpp:t(Prefix), Doc)).
 
 layout_container_item(E) ->
   {_, Doc} = layout_container_item_info(E),
@@ -600,19 +630,59 @@ layout_binary_op(Op, Left, Right) when
     Op =:= 'andalso';
     Op =:= 'orelse' ->
   OpD = tqpp:t(atom_to_list(Op)),
-  LeftD = layout_expr(Left),
-  RightD = layout_expr(Right),
-  Tail = tqpp:hsep([OpD, RightD]),
   case style() of
-    kazoo -> tqpp:vcat([LeftD, tqpp:indent(indent_size(), Tail)]);
-    truqu -> tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}])
+    kazoo ->
+      [{_, First} | Rest] = bool_chain(Op, [{#{}, Left}], Right),
+      Branches = [tqpp:indent(indent_size(), operand_tail(OpD, Meta, B)) || {Meta, B} <- Rest],
+      Post = lists:append([erlfmt_scan:get_anno(post_comments, Meta, []) || {Meta, _} <- Rest]),
+      add_post_comments(Post, tqpp:vcat([layout_expr(First) | Branches]));
+    truqu ->
+      Tail = tqpp:hsep([OpD, layout_expr(Right)]),
+      tqpp:grouping(tqpp:t(" "), [{0, layout_expr(Left)}, {indent_size(), Tail}])
   end;
 layout_binary_op(Op, Left, Right) ->
   OpD = tqpp:t(atom_to_list(Op)),
   LeftD = layout_expr(Left),
-  RightD = layout_expr(Right),
-  Tail = tqpp:hsep([OpD, RightD]),
+  Tail =
+    case style() of
+      kazoo -> operand_tail(OpD, #{}, Right);
+      truqu -> tqpp:hsep([OpD, layout_expr(Right)])
+    end,
   tqpp:grouping(tqpp:t(" "), [{0, LeftD}, {indent_size(), Tail}]).
+
+%% Kazoo style: "a orelse b orelse c" (right-nested) is one chain, every operator at the same
+%% indent. A parenthesised operand is not part of the chain.
+bool_chain(Op, Acc, {op, Meta, Op, Left, Right} = Node) ->
+  case erlfmt_scan:get_anno(parens, Meta, false) of
+    true -> lists:reverse([{#{}, Node} | Acc]);
+    false -> bool_chain(Op, [{Meta, Left} | Acc], Right)
+  end;
+bool_chain(_, Acc, Right) -> lists:reverse([{#{}, Right} | Acc]).
+
+%% Kazoo style: "Op Operand". Comments on lines of their own above the operand, or above the
+%% chain node it starts (OpMeta), go above the operator, not after it; a comment of OpMeta on
+%% the operand's own line follows the operand.
+operand_tail(OpD, OpMeta, Operand) ->
+  {Pre, Doc} = split_pre_comments(Operand),
+  {Same, Above} = split_same_line_pre(OpMeta),
+  Line = tqpp:hsep([OpD, add_post_comments(Same, Doc)]),
+  case Above ++ Pre of
+    [] -> Line;
+    Comments -> tqpp:vcat(stack_comments(Comments), Line)
+  end.
+
+%% E laid out without the comments on lines of their own above it, and those comments; a
+%% comment on E's own first line stays with E, trailing.
+split_pre_comments(E) when is_tuple(E), tuple_size(E) >= 2, is_map(element(2, E)) ->
+  Meta = move_same_line_pre_to_post(element(2, E)),
+  {erlfmt_scan:get_anno(pre_comments, Meta, []), layout_expr(setelement(2, E, maps:put(pre_comments, [], Meta)))};
+split_pre_comments(E) -> {[], layout_expr(E)}.
+
+split_same_line_pre(Meta) when map_size(Meta) =:= 0 -> {[], []};
+split_same_line_pre(Meta) ->
+  Moved = move_same_line_pre_to_post(Meta),
+  Same = erlfmt_scan:get_anno(post_comments, Moved, []) -- erlfmt_scan:get_anno(post_comments, Meta, []),
+  {Same, erlfmt_scan:get_anno(pre_comments, Moved, [])}.
 
 layout_op_top(Op, Left, Right) -> layout_field(Op, Left, Right).
 
@@ -1174,3 +1244,379 @@ attach_if_same_line(_, _) -> not_found.
 %% fill-column: 96
 %% coding: utf-8
 %% End:
+
+%%==============================================================================================
+%% Kazoo style: comment placement
+%%==============================================================================================
+
+%% erlfmt attaches an end-of-line comment as a pre_comment of the outermost node that starts
+%% on that line, so in "{a, %% c" the comment lands on the whole form or container rather
+%% than on "a", and the comment in "foo(); % c" lands on the next clause. Kazoo style keeps
+%% a comment at the end of the code it followed, so before fix_inline_pre_comments/1 every
+%% node is visited:
+%%
+%% - a pre_comment on the node's own first line is pushed down to the last item that ends
+%%   before it on that line, inside the innermost collection whose span continues past the
+%%   comment (that collection is then laid out vertically, as an item carries a comment).
+%%   In a clause, a comment after "->" goes above the first body expression. Without such
+%%   a place it becomes a post_comment of the node when the node ends before it on that
+%%   line, and stays a pre_comment otherwise;
+%%   A comment right after an opener whose first item starts on a later line, as in
+%%   "[%% c", goes above that first item. Otherwise, in any node, it becomes a post_comment
+%%   of the last child that ends before it on that line, so "case X of % c" keeps it on X;
+%% - a pre_comment of a node that lies on the last line of the preceding sibling, after it,
+%%   becomes a post_comment of that sibling;
+%% - erlfmt attaches a comment behind a closer, as in "end. % c" or "]), % c", to the last
+%%   node inside, which ends on an earlier line; it goes to the innermost node that ends on
+%%   the comment's line, before it.
+%%
+%% Post comments are rendered trailing (tqpp:trail/2), behind any separator.
+sink_tree(Node) when is_tuple(Node), tuple_size(Node) >= 2 ->
+  Node1 = sink_same_line_pre(Node),
+  Node2 = lists:foldl( fun (I, N) -> setelement(I, N, sink_child(element(I, N))) end
+                     , Node1
+                     , lists:seq(3, tuple_size(Node1))
+                     ),
+  hoist_trailing(Node2);
+sink_tree(Node) -> Node.
+
+%% Comments behind Node's closer, held by a node inside that ends on an earlier line.
+hoist_trailing(Node) ->
+  case is_node(Node) andalso span(Node) of
+    {_, {EndLine, _} = Stop} ->
+      Behind = fun (C) -> comment_line(C) =:= EndLine andalso comment_location(C) > Stop end,
+      {Node1, Taken} = take_children_post(Node, Behind, EndLine),
+      lists:foldl(fun add_post_comment/2, Node1, Taken);
+    _ -> Node
+  end.
+
+take_children_post(Node, Pred, Line) ->
+  lists:foldl( fun (I, {N, Acc}) ->
+                   {E, Taken} = take_post(element(I, N), Pred, Line),
+                   {setelement(I, N, E), Acc ++ Taken}
+               end
+             , {Node, []}
+             , lists:seq(3, tuple_size(Node))
+             ).
+
+take_post(List, Pred, Line) when is_list(List) ->
+  lists:foldl( fun (E, {Es, Acc}) ->
+                   {E1, Taken} = take_post(E, Pred, Line),
+                   {Es ++ [E1], Acc ++ Taken}
+               end
+             , {[], []}
+             , List
+             );
+take_post(Node, Pred, Line) ->
+  case is_node(Node) andalso element(1, Node) =/= comment of
+    false -> {Node, []};
+    true ->
+      {Node1, Deeper} = take_children_post(Node, Pred, Line),
+      Meta = element(2, Node1),
+      EndsEarlier =
+        case code_stop(Node1) of
+          {L, _} -> L < Line;
+          _ -> false
+        end,
+      case EndsEarlier andalso lists:partition(Pred, erlfmt_scan:get_anno(post_comments, Meta, [])) of
+        {[_ | _] = Taken, []} ->
+          %% the span no longer reaches the comment: a one-line list stays one line
+          Meta1 = maps:put(end_location, code_stop(Node1), Meta),
+          {setelement(2, Node1, maps:put(post_comments, [], Meta1)), Deeper ++ Taken};
+        {[_ | _] = Taken, Keep} -> {setelement(2, Node1, maps:put(post_comments, Keep, Meta)), Deeper ++ Taken};
+        _ -> {Node1, Deeper}
+      end
+  end.
+
+sink_child(Nodes) when is_list(Nodes) ->
+  case lists:any(fun is_node/1, Nodes) of
+    true -> lists:map(fun sink_tree/1, transfer_to_siblings(forward_on_line(Nodes)));
+    false -> Nodes
+  end;
+sink_child(Node) -> sink_tree(Node).
+
+%% In "a, b % c" erlfmt gives the comment to a, the first item that starts on the line; it
+%% goes to b, the last one that ends before it.
+forward_on_line(Nodes) ->
+  Indexed = enumerate(Nodes),
+  Moves = [ {I, J, C}
+            || {I, X} <- Indexed,
+               is_node(X),
+               element(1, X) =/= comment,
+               C <- erlfmt_scan:get_anno(pre_comments, element(2, X), []),
+               J <- [last_on_line(Indexed, I, comment_location(C))],
+               J =/= none,
+               J > I
+          ],
+  lists:foldl(fun move_to_sibling/2, Nodes, Moves).
+
+last_on_line(Indexed, From, Loc) ->
+  case [{J, N} || {J, N} <- Indexed, J >= From, is_node(N), ends_before_on_line(N, Loc)] of
+    [] -> none;
+    Before ->
+      {J, Last} = lists:last(Before),
+      {_, Stop} = span(Last),
+      case [N || {K, N} <- Indexed, K > J, is_node(N), starts_between(N, Stop, Loc)] of
+        [] -> J;
+        _ -> none
+      end
+  end.
+
+move_to_sibling({I, J, C}, Nodes) ->
+  X = lists:nth(I, Nodes),
+  Meta = element(2, X),
+  X1 = setelement(2, X, maps:put(pre_comments, erlfmt_scan:get_anno(pre_comments, Meta, []) -- [C], Meta)),
+  replace_nth(replace_nth(Nodes, I, X1), J, add_post_comment(C, lists:nth(J, Nodes))).
+
+transfer_to_siblings([A, B | Rest]) ->
+  case is_node(A) andalso element(1, A) =/= comment andalso is_node(B) of
+    true ->
+      {A1, B1} = transfer_trailing(A, B),
+      [A1 | transfer_to_siblings([B1 | Rest])];
+    false -> [A | transfer_to_siblings([B | Rest])]
+  end;
+transfer_to_siblings(Nodes) -> Nodes.
+
+transfer_trailing(A, B) ->
+  Meta = element(2, B),
+  case {erlfmt_scan:get_anno(pre_comments, Meta, []), span(A)} of
+    {[], _} -> {A, B};
+    {_, {_, none}} -> {A, B};
+    {Pre, {_, {EndLine, _} = Stop}} ->
+      {Trailing, Rest} =
+        lists:partition( fun (C) -> comment_line(C) =:= EndLine andalso comment_location(C) > Stop end
+                       , Pre
+                       ),
+      case Trailing of
+        [] -> {A, B};
+        _ ->
+          {lists:foldl(fun add_post_comment/2, A, Trailing), setelement(2, B, maps:put(pre_comments, Rest, Meta))}
+      end
+  end.
+
+sink_same_line_pre(Node) ->
+  case element(2, Node) of
+    Meta when is_map(Meta), is_map_key(location, Meta) ->
+      case erlfmt_scan:get_anno(pre_comments, Meta, []) of
+        [] -> Node;
+        Pre ->
+          Line = erlfmt_scan:get_inner_line(Meta),
+          {Same, Rest} = lists:partition(fun (C) -> comment_line(C) =:= Line end, Pre),
+          Node1 = setelement(2, Node, maps:put(pre_comments, Rest, Meta)),
+          lists:foldl(fun sink_or_keep/2, Node1, Same)
+      end;
+    _ -> Node
+  end.
+
+sink_or_keep(Comment, Node) ->
+  case sink_comment(Comment, Node) of
+    {ok, Node1} -> Node1;
+    none ->
+      case ends_before_on_line(Node, comment_location(Comment)) of
+        true -> add_post_comment(Comment, Node);
+        false -> add_pre_comment(Comment, Node)
+      end
+  end.
+
+sink_comment(Comment, Node) ->
+  case child_containing(Node, comment_location(Comment)) of
+    {Path, Child} ->
+      case sink_comment(Comment, Child) of
+        {ok, Child1} -> {ok, set_child(Node, Path, Child1)};
+        none -> first_ok(Comment, Node, [fun attach_inside/2, fun attach_after_child/2])
+      end;
+    none ->
+      first_ok(Comment, Node, [fun attach_inside/2, fun attach_to_body/2, fun attach_after_child/2])
+  end.
+
+first_ok(_, _, []) -> none;
+first_ok(Comment, Node, [F | Fs]) ->
+  case F(Comment, Node) of
+    none -> first_ok(Comment, Node, Fs);
+    Ok -> Ok
+  end.
+
+%% Attach the comment to the last item of Node that ends before it on its line. Only inside a
+%% collection that spans past the comment (its closer is on a later line), and only if no other
+%% child starts between that item and the comment.
+attach_inside(Comment, Node) ->
+  Loc = comment_location(Comment),
+  case contains(Node, Loc) of
+    false -> none;
+    true ->
+      case collection_items(Node) of
+        none -> none;
+        Items ->
+          case [{P, I} || {P, I} <- Items, ends_before_on_line(I, Loc)] of
+            [] -> attach_first(Comment, Node, Items);
+            Before ->
+              {Path, Item} = lists:last(Before),
+              {_, Stop} = span(Item),
+              case [C || {_Path, C} <- children(Node), starts_between(C, Stop, Loc)] of
+                [] -> {ok, set_child(Node, Path, add_post_comment(Comment, Item))};
+                _ -> none
+              end
+          end
+      end
+  end.
+
+%% A comment behind the opener, before a first item that starts on a later line: above that
+%% item ("[%% c" is how a vertical container prints it).
+attach_first(_, _, []) -> none;
+attach_first(Comment, Node, [{Path, First} | _]) ->
+  {Line, _} = comment_location(Comment),
+  case span(First) of
+    {{FirstLine, _}, _} when FirstLine > Line ->
+      Pre = erlfmt_scan:get_anno(pre_comments, element(2, First), []),
+      {ok, set_child(Node, Path, setelement(2, First, maps:put(pre_comments, [Comment | Pre], element(2, First))))};
+    _ -> none
+  end.
+
+%% Any other node: the last child that ends before the comment on its line, if nothing starts
+%% between them. Collections are left to attach_inside/2.
+attach_after_child(Comment, Node) ->
+  Loc = comment_location(Comment),
+  case collection_items(Node) =:= none andalso [{P, C} || {P, C} <- children(Node), ends_before_on_line(C, Loc)] of
+    [_ | _] = Before ->
+      {Path, Child} = lists:last(lists:sort(fun ({_, A}, {_, B}) -> span_stop(A) =< span_stop(B) end, Before)),
+      {_, Stop} = span(Child),
+      case [C || {_, C} <- children(Node), starts_between(C, Stop, Loc), not keyword_before(C, Loc)] of
+        [] -> {ok, set_child(Node, Path, add_post_comment(Comment, Child))};
+        _ -> none
+      end;
+    _ -> none
+  end.
+
+span_stop(Node) -> element(2, span(Node)).
+
+%% A node whose span starts at a keyword, like the clauses of "try X of % c", that holds
+%% nothing before the comment.
+keyword_before(Node, Loc) ->
+  contains(Node, Loc) andalso lists:all(fun ({_, C}) -> starts_after(C, Loc) end, children(Node)).
+
+%% Where Node's code ends: erlfmt extends end_location over a node's post_comments.
+code_stop(Node) ->
+  Meta = element(2, Node),
+  case erlfmt_scan:get_anno(post_comments, Meta, []) of
+    [] -> span_stop(Node);
+    _ ->
+      case [S || {_, C} <- children(Node), S <- [code_stop(C)], S =/= none] of
+        [] -> maps:get(location, Meta, none);
+        Stops -> lists:max(Stops)
+      end
+  end.
+
+%% A comment after "->" in a clause whose body starts on a later line: above the body's first
+%% expression, indented with the body.
+attach_to_body(Comment, {clause, _, Head, Guards, [First | Rest]} = Clause) ->
+  Loc = comment_location(Comment),
+  HeadParts = [N || N <- [Head, Guards], is_node(N)],
+  case lists:all(fun (N) -> ends_before(N, Loc) end, HeadParts) andalso starts_after(First, Loc) of
+    true -> {ok, setelement(5, Clause, [add_pre_comment(Comment, First) | Rest])};
+    false -> none
+  end;
+attach_to_body(_, _) -> none.
+
+%% Collections whose items are laid out one per line once any of them carries a comment.
+collection_items({list, _, Items}) -> indexed(3, Items);
+collection_items({tuple, _, Items}) -> indexed(3, Items);
+collection_items({bin, _, Items}) -> indexed(3, Items);
+collection_items({map, _, Items}) -> indexed(3, Items);
+collection_items({map, _, _, Items}) -> indexed(4, Items);
+collection_items({record, _, _, Items}) -> indexed(4, Items);
+collection_items({record, _, _, _, Items}) -> indexed(5, Items);
+collection_items({call, _, _, Items}) -> indexed(4, Items);
+collection_items({macro_call, _, _, Items}) when is_list(Items) -> indexed(4, Items);
+collection_items({args, _, Items}) -> indexed(3, Items);
+collection_items({attribute, _, _, Items}) when is_list(Items) -> indexed(4, Items);
+collection_items({cons, _, Head, Tail}) -> [{3, Head}, {4, Tail}];
+collection_items({op, _, '|', _, _} = Op) ->
+  [{{union, N}, B} || {N, B} <- enumerate(union_branches(Op))];
+collection_items(_) -> none.
+
+indexed(I, Items) -> [{{I, J}, X} || {J, X} <- enumerate(Items), is_node(X)].
+
+enumerate(List) -> lists:zip(lists:seq(1, length(List)), List).
+
+union_branches({op, _, '|', L, R}) -> [L | union_branches(R)];
+union_branches(X) -> [X].
+
+union_rebuild({op, M, '|', _, R}, [B | Bs]) -> {op, M, '|', B, union_rebuild(R, Bs)};
+union_rebuild(_, [B]) -> B.
+
+children(Node) ->
+  lists:append([child_entries(I, element(I, Node)) || I <- lists:seq(3, tuple_size(Node))]).
+
+child_entries(I, E) when is_list(E) -> [{{I, J}, X} || {J, X} <- enumerate(E), is_node(X)];
+child_entries(I, E) ->
+  case is_node(E) of
+    true -> [{I, E}];
+    false -> []
+  end.
+
+child_containing(Node, Loc) ->
+  case [{P, C} || {P, C} <- children(Node), contains(C, Loc)] of
+    [First | _] -> First;
+    [] -> none
+  end.
+
+set_child(Node, {union, N}, New) -> union_rebuild(Node, replace_nth(union_branches(Node), N, New));
+set_child(Node, {I, J}, New) -> setelement(I, Node, replace_nth(element(I, Node), J, New));
+set_child(Node, I, New) -> setelement(I, Node, New).
+
+replace_nth(List, N, New) ->
+  {Before, [_ | After]} = lists:split(N - 1, List),
+  Before ++ [New | After].
+
+is_node(T) -> is_tuple(T) andalso tuple_size(T) >= 2 andalso is_map(element(2, T)).
+
+span(Node) ->
+  Meta = element(2, Node),
+  Start = maps:get(inner_location, Meta, maps:get(location, Meta, none)),
+  Stop = maps:get(inner_end_location, Meta, maps:get(end_location, Meta, none)),
+  {Start, Stop}.
+
+contains(Node, Loc) ->
+  case span(Node) of
+    {none, _} -> false;
+    {_, none} -> false;
+    {Start, Stop} -> Start < Loc andalso Loc < Stop
+  end.
+
+ends_before(Node, Loc) ->
+  case span(Node) of
+    {_, none} -> false;
+    {_, Stop} -> Stop =< Loc
+  end.
+
+ends_before_on_line(Node, {Line, _} = Loc) ->
+  case span(Node) of
+    {_, {Line, _} = Stop} -> Stop =< Loc;
+    _ -> false
+  end.
+
+starts_after(Node, Loc) ->
+  case span(Node) of
+    {none, _} -> false;
+    {Start, _} -> Start > Loc
+  end.
+
+starts_between(Node, Stop, Loc) ->
+  case span(Node) of
+    {none, _} -> false;
+    {Start, _} -> Start > Stop andalso Start < Loc
+  end.
+
+comment_location({comment, #{location := Loc}, _}) -> Loc.
+
+comment_line(Comment) -> element(1, comment_location(Comment)).
+
+add_post_comment(Comment, Node) ->
+  Meta = element(2, Node),
+  Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+  setelement(2, Node, maps:put(post_comments, Post ++ [Comment], Meta)).
+
+add_pre_comment(Comment, Node) ->
+  Meta = element(2, Node),
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  setelement(2, Node, maps:put(pre_comments, Pre ++ [Comment], Meta)).
