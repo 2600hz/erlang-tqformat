@@ -100,3 +100,38 @@ large_list_formats_cleanly_test() ->
   Src = "f() -> [" ++ Items ++ "].\n",
   Out = fmt(Src),
   ?assertNotEqual(nomatch, string:find(Out, "500")).
+
+%% trailing comments on fun expressions in lists must be preserved
+trailing_comment_on_fun_ref_test() ->
+  Src =
+    "f() ->\n"
+    "    [fun a/0\n"
+    "    ,fun b/0 % local fun note\n"
+    "    ,fun m:f/1 % remote fun note\n"
+    "    ].\n",
+  Out = fmt(Src),
+  ?assertNotEqual(nomatch, string:find(Out, "fun b/0 % local fun note")),
+  ?assertNotEqual(nomatch, string:find(Out, "fun m:f/1 % remote fun note")).
+
+trailing_comment_on_anon_fun_test() ->
+  Src =
+    "f() ->\n"
+    "    [fun(_) -> true end % bool mock\n"
+    "    ,fun(_) -> ok end % ok mock\n"
+    "    ].\n",
+  Out = fmt(Src),
+  ?assertNotEqual(nomatch, string:find(Out, "% bool mock")),
+  ?assertNotEqual(nomatch, string:find(Out, "% ok mock")).
+
+%% comments attached to a cons node (item followed by | Tail) must be preserved
+comment_before_cons_item_test() ->
+  Src =
+    "f(Tail) ->\n"
+    "    [a\n"
+    "    , %% section header\n"
+    "     b\n"
+    "     | Tail\n"
+    "    ].\n",
+  Out = fmt(Src),
+  ?assertNotEqual(nomatch, string:find(Out, "%% section header")),
+  ?assertNotEqual(nomatch, string:find(Out, "| Tail")).

@@ -318,17 +318,18 @@ layout_field(Op, Key, Value) ->
     false -> tqpp:alt(Broken, tqpp:hsep([KeyD, ValueD]))
   end.
 
-layout_fun_expr({function, _, Name, Arity}) ->
-  tqpp:cat([tqpp:t("fun "), layout_expr(Name), tqpp:t("/"), layout_expr(Arity)]);
-layout_fun_expr({function, _, Mod, Name, Arity}) ->
-  tqpp:cat([ tqpp:t("fun ")
-           , layout_expr(Mod)
-           , tqpp:t(":")
-           , layout_expr(Name)
-           , tqpp:t("/")
-           , layout_expr(Arity)
-           ]);
-layout_fun_expr({clauses, _, Clauses} = Wrapped) ->
+layout_fun_expr({function, Meta, Name, Arity}) ->
+  add_comments(false, Meta, tqpp:cat([tqpp:t("fun "), layout_expr(Name), tqpp:t("/"), layout_expr(Arity)]));
+layout_fun_expr({function, Meta, Mod, Name, Arity}) ->
+  Doc = tqpp:cat([ tqpp:t("fun ")
+                 , layout_expr(Mod)
+                 , tqpp:t(":")
+                 , layout_expr(Name)
+                 , tqpp:t("/")
+                 , layout_expr(Arity)
+                 ]),
+  add_comments(false, Meta, Doc);
+layout_fun_expr({clauses, Meta, Clauses} = Wrapped) ->
   ClausesD = layout_clauses(Clauses),
   FunD =
     case {style(), Clauses} of
@@ -337,15 +338,17 @@ layout_fun_expr({clauses, _, Clauses} = Wrapped) ->
       {kazoo, _} -> tqpp:cat(tqpp:t("fun"), ClausesD);
       {truqu, _} -> tqpp:hsep([tqpp:t("fun"), ClausesD])
     end,
-  case {style(), last_clause_has_trail(Wrapped)} of
-    {kazoo, true} -> tqpp:vcat(FunD, tqpp:t("end"));
-    _ -> tqpp:sep([FunD, tqpp:t("end")])
-  end;
+  Doc =
+    case {style(), last_clause_has_trail(Wrapped)} of
+      {kazoo, true} -> tqpp:vcat(FunD, tqpp:t("end"));
+      _ -> tqpp:sep([FunD, tqpp:t("end")])
+    end,
+  add_comments(false, Meta, Doc);
 layout_fun_expr(type) -> tqpp:t(fun_type_kw() ++ "()");
-layout_fun_expr({type, _, Args, Result}) ->
+layout_fun_expr({type, Meta, Args, Result}) ->
   ArgsD = layout_expr(Args),
   ResultD = layout_expr(Result),
-  tqpp:cat([tqpp:t(fun_type_kw() ++ "("), ArgsD, tqpp:t(" -> "), ResultD, tqpp:t(")")]);
+  add_comments(false, Meta, tqpp:cat([tqpp:t(fun_type_kw() ++ "("), ArgsD, tqpp:t(" -> "), ResultD, tqpp:t(")")]));
 layout_fun_expr(Expr) -> throw({unsupported, Expr}).
 
 %% Kazoo style writes fun types as fun(...); truqu style keeps the space.
@@ -397,6 +400,11 @@ container([Arg], L, R) ->
   end;
 container(Xs, L, R) -> container_o(Xs, L, R).
 
+has_comments({'fun', Meta, Inner}) ->
+  (is_map(Meta) andalso
+   (erlfmt_scan:get_anno(pre_comments, Meta, []) =/= [] orelse
+    erlfmt_scan:get_anno(post_comments, Meta, []) =/= [])) orelse
+  has_comments(Inner);
 has_comments(E) when is_tuple(E), tuple_size(E) >= 2 ->
   Meta = element(2, E),
   is_map(Meta) andalso
@@ -531,8 +539,17 @@ container_o([X | Xs], L, R, I) ->
 
 %% Kazoo style: [A, B | C] is parsed as [A, {cons, B, C}]; the tail is its own part, "| C",
 %% as container_vertical/3 lays it out.
-cons_parts({cons, _, Head, Tail}) -> [Head, {tail, Tail}];
+cons_parts({cons, Meta, Head, Tail}) ->
+  Pre = erlfmt_scan:get_anno(pre_comments, Meta, []),
+  Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+  [prepend_pre_comments(Pre, Head), {tail, append_post_comments(Post, Tail)}];
 cons_parts(X) -> [X].
+
+append_post_comments([], Node) -> Node;
+append_post_comments(Comments, Node) ->
+  Meta = element(2, Node),
+  Post = erlfmt_scan:get_anno(post_comments, Meta, []),
+  setelement(2, Node, maps:put(post_comments, Post ++ Comments, Meta)).
 
 layout_first_container_expr({comment, _, _} = E) -> {true, layout_comment(E)};
 layout_first_container_expr(E) -> {has_comments(E), layout_container_item(E)}.
